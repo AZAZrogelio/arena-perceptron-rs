@@ -1,8 +1,38 @@
 use crate::Colas::Cola;
+use crate::Graph6::{
+    CABECERA_GRAPH6, DatosGraph6, ErrorGraph6, decodificar_graph6, decodificar_lista_graph6,
+};
 use crate::Neurona::{FuncionActivacion, Neurona};
 use crate::Pilas::Pila;
 use crate::Vertice::Vertice;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Lines};
+use std::path::Path;
 use std::time::{Duration, Instant};
+
+/// Punto muestreado de la evolución de pérdida de información a lo largo del tiempo.
+#[derive(Debug, Clone)]
+pub struct PuntoTemporalPerdida {
+    pub tiempo_ms: f64,
+    pub pasos: usize,
+    pub mse: f64,
+    pub energia_media: f64,
+}
+
+/// Métricas estructuradas devueltas por una ejecución RNN silenciosa sobre un `Grafo<Neurona>`.
+#[derive(Debug, Clone)]
+pub struct MetricasRnn {
+    pub pasos_totales: usize,
+    pub ventanas_bptt: usize,
+    pub duracion_real: Duration,
+    pub mse_inicial: f64,
+    pub mse_final: f64,
+    pub energia_media_inicial: f64,
+    pub energia_media_final: f64,
+    pub perdida_energia_media: f64,
+    pub curva_temporal: Vec<PuntoTemporalPerdida>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Arista<T> {
@@ -247,9 +277,154 @@ impl<T> Grafo<T> {
         }
         println!("----------------------------");
     }
+
+    /// Devuelve el grado (número de aristas salientes/vecinos) del vértice en `indice`.
+    pub fn grado_vertice(&self, indice: usize) -> Option<u32> {
+        self.vertices.get(indice).map(|v| v.vecinos.nelement())
+    }
+
+    /// Cuenta las aristas no dirigidas del grafo (asumiendo adyacencias simétricas).
+    pub fn num_aristas_no_dirigidas(&self) -> usize {
+        let total_dirigidas: usize = self
+            .vertices
+            .iter()
+            .map(|v| v.vecinos.nelement() as usize)
+            .sum();
+        total_dirigidas / 2
+    }
 }
 
 impl Grafo<Neurona> {
+    /// Construye un `Grafo<Neurona>` a partir de una cadena en formato **graph6** (`.g6`).
+    ///
+    /// Cada vértice `i` se instancia como `Neurona::new("N{i}", 1.0)` y cada arista
+    /// no dirigida del grafo decodificado se inicializa con `peso_topologico = 1.0`.
+    pub fn desde_graph6(codigo: &str) -> Result<Self, ErrorGraph6> {
+        Self::desde_graph6_con_pesos(codigo, 1.0, 1.0)
+    }
+
+    /// Construye un `Grafo<Neurona>` desde una cadena **graph6**, definiendo el
+    /// `peso_inherente` inicial de cada neurona y el `peso_topologico` inicial de cada arista.
+    pub fn desde_graph6_con_pesos(
+        codigo: &str,
+        peso_inherente: f64,
+        peso_topologico: f64,
+    ) -> Result<Self, ErrorGraph6> {
+        Self::desde_graph6_con_config(
+            codigo,
+            |i| Neurona::new(&format!("N{}", i), peso_inherente),
+            peso_topologico,
+        )
+    }
+
+    /// Construye un `Grafo<Neurona>` desde una cadena **graph6** usando un generador
+    /// personalizado `crear_neurona(indice)` para inicializar cada nodo neuronal.
+    pub fn desde_graph6_con_config<F>(
+        codigo: &str,
+        crear_neurona: F,
+        peso_topologico: f64,
+    ) -> Result<Self, ErrorGraph6>
+    where
+        F: FnMut(usize) -> Neurona,
+    {
+        let datos = decodificar_graph6(codigo)?;
+        Ok(Self::desde_datos_graph6(&datos, crear_neurona, peso_topologico))
+    }
+
+    /// Decodifica una lista multilínea de grafos en formato **graph6** (por ejemplo,
+    /// un conjunto de benchmarks embebido o leído en memoria) en `Vec<Grafo<Neurona>>`.
+    pub fn cargar_benchmark_graph6(contenido: &str) -> Result<Vec<Self>, ErrorGraph6> {
+        Self::cargar_benchmark_graph6_con_pesos(contenido, 1.0, 1.0)
+    }
+
+    /// Decodifica una lista multilínea de grafos **graph6** con pesos iniciales personalizados.
+    pub fn cargar_benchmark_graph6_con_pesos(
+        contenido: &str,
+        peso_inherente: f64,
+        peso_topologico: f64,
+    ) -> Result<Vec<Self>, ErrorGraph6> {
+        let lista = decodificar_lista_graph6(contenido)?;
+        Ok(lista
+            .iter()
+            .map(|datos| {
+                Self::desde_datos_graph6(
+                    datos,
+                    |i| Neurona::new(&format!("N{}", i), peso_inherente),
+                    peso_topologico,
+                )
+            })
+            .collect())
+    }
+
+    /// Lee un archivo `.g6` desde disco y devuelve todos los grafos de benchmark como `Grafo<Neurona>`.
+    pub fn desde_archivo_graph6<P: AsRef<Path>>(ruta: P) -> Result<Vec<Self>, ErrorGraph6> {
+        Self::desde_archivo_graph6_con_pesos(ruta, 1.0, 1.0)
+    }
+
+    /// Lee un archivo `.g6` desde disco aplicando `peso_inherente` y `peso_topologico` iniciales.
+    pub fn desde_archivo_graph6_con_pesos<P: AsRef<Path>>(
+        ruta: P,
+        peso_inherente: f64,
+        peso_topologico: f64,
+    ) -> Result<Vec<Self>, ErrorGraph6> {
+        let contenido =
+            fs::read_to_string(ruta).map_err(|e| ErrorGraph6::ErrorIo(e.to_string()))?;
+        Self::cargar_benchmark_graph6_con_pesos(&contenido, peso_inherente, peso_topologico)
+    }
+
+    /// Abre un archivo `.g6` en modo streaming para recorrer los grafos de uno en uno
+    /// como `Grafo<Neurona>` sin cargar toda la base de datos en memoria a la vez.
+    pub fn iterar_archivo_graph6<P: AsRef<Path>>(
+        ruta: P,
+    ) -> Result<IteradorArchivoGraph6, ErrorGraph6> {
+        Self::iterar_archivo_graph6_con_pesos(ruta, 1.0, 1.0)
+    }
+
+    /// Igual que `iterar_archivo_graph6`, permitiendo fijar `peso_inherente` y `peso_topologico`.
+    pub fn iterar_archivo_graph6_con_pesos<P: AsRef<Path>>(
+        ruta: P,
+        peso_inherente: f64,
+        peso_topologico: f64,
+    ) -> Result<IteradorArchivoGraph6, ErrorGraph6> {
+        let archivo = File::open(ruta).map_err(|e| ErrorGraph6::ErrorIo(e.to_string()))?;
+        Ok(IteradorArchivoGraph6 {
+            lineas: BufReader::new(archivo).lines(),
+            numero_linea: 0,
+            peso_inherente,
+            peso_topologico,
+        })
+    }
+
+    fn desde_datos_graph6<F>(
+        datos: &DatosGraph6,
+        mut crear_neurona: F,
+        peso_topologico: f64,
+    ) -> Self
+    where
+        F: FnMut(usize) -> Neurona,
+    {
+        let n = datos.num_vertices;
+        let mut grafo = Grafo {
+            vertices: Vec::with_capacity(n),
+            num_vertices: n as u32,
+        };
+
+        let mut neuronas = Vec::with_capacity(n);
+        for i in 0..n {
+            let neurona = crear_neurona(i);
+            grafo.vertices.push(Vertice::new(neurona.clone()));
+            neuronas.push(neurona);
+        }
+
+        // Cada par (u, v) del triángulo superior de graph6 es único (u < v),
+        // por lo que insertamos ambos sentidos directamente en O(1).
+        for &(u, v) in &datos.aristas {
+            grafo.vertices[u].insertar_vecino(Arista::new(neuronas[v].clone(), peso_topologico));
+            grafo.vertices[v].insertar_vecino(Arista::new(neuronas[u].clone(), peso_topologico));
+        }
+
+        grafo
+    }
     /// Ejecuta una propagación neuronal completa a través de la topología del grafo
     /// a partir de `id_origen` (propagación de energía hacia adelante por niveles BFS
     /// + retropropagación para ajustar pesos topológicos e inherentes).
@@ -838,6 +1013,326 @@ impl Grafo<Neurona> {
 
         pasos_totales
     }
+
+    /// Versión silenciosa y optimizada de `propagacion_rnn` diseñada para benchmarks
+    /// paralelos y análisis de pérdida de información en función del tiempo.
+    pub fn propagacion_rnn_metricas(
+        &mut self,
+        id_origen: &str,
+        energia_inicial: f64,
+        objetivo_esperado: f64,
+        tasa_aprendizaje: f64,
+        funcion: FuncionActivacion,
+        duracion_limite: Duration,
+    ) -> MetricasRnn {
+        let n = self.vertices.len();
+        if n == 0 {
+            return MetricasRnn {
+                pasos_totales: 0,
+                ventanas_bptt: 0,
+                duracion_real: Duration::ZERO,
+                mse_inicial: 0.0,
+                mse_final: 0.0,
+                energia_media_inicial: 0.0,
+                energia_media_final: 0.0,
+                perdida_energia_media: 0.0,
+                curva_temporal: Vec::new(),
+            };
+        }
+
+        let mut mapa_ids: HashMap<String, usize> = HashMap::with_capacity(n);
+        for (i, vert) in self.vertices.iter().enumerate() {
+            mapa_ids.insert(vert.dato.id.clone(), i);
+        }
+
+        let idx_origen = match mapa_ids.get(id_origen) {
+            Some(&i) => i,
+            None => 0,
+        };
+
+        // Construimos la lista de entradas recurrentes en O(n + |E|)
+        let mut entrantes: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut pesos_entrantes: Vec<Vec<f64>> = vec![Vec::new(); n];
+
+        for p_idx in 0..n {
+            let mut aux = self.vertices[p_idx].vecinos.p.clone();
+            while let Some(nodo) = aux {
+                let (dest_id, peso) = {
+                    let b = nodo.borrow();
+                    (b.d.destino.id.clone(), b.d.peso_topologico)
+                };
+                if let Some(&u_idx) = mapa_ids.get(&dest_id) {
+                    entrantes[u_idx].push(p_idx);
+                    pesos_entrantes[u_idx].push(peso);
+                }
+                let sig = nodo.borrow().get_s();
+                aux = sig;
+            }
+        }
+
+        self.vertices[idx_origen].dato.set_valor(energia_inicial);
+
+        const VENTANA_BPTT: usize = 5;
+        let inicio = Instant::now();
+        let intervalo_muestreo = duracion_limite / 5;
+        let mut proximo_muestreo = intervalo_muestreo;
+
+        let mut pasos_totales: usize = 0;
+        let mut ventanas_bptt: usize = 0;
+        let mut mse_inicial: Option<f64> = None;
+        let mut mse_actual: f64 = 0.0;
+        let mut energia_media_inicial: Option<f64> = None;
+        let mut energia_media_actual: f64 = 0.0;
+        let mut ultimas_energias_recibidas = vec![0.0; n];
+        let mut curva_temporal: Vec<PuntoTemporalPerdida> = Vec::with_capacity(8);
+
+        let mut salidas_previas = vec![0.0; n];
+        let mut nuevos_valores = vec![0.0; n];
+        let mut energias_recibidas = vec![0.0; n];
+        let mut historial: Vec<(Vec<Vec<f64>>, Vec<f64>)> = Vec::with_capacity(VENTANA_BPTT);
+
+        loop {
+            if ventanas_bptt > 0 && inicio.elapsed() >= duracion_limite {
+                break;
+            }
+
+            historial.clear();
+
+            // 1. Propagación recurrente hacia adelante sin clonar Strings de Neurona
+            for paso_w in 0..VENTANA_BPTT {
+                if ventanas_bptt > 0 && paso_w > 0 && inicio.elapsed() >= duracion_limite {
+                    break;
+                }
+
+                for u in 0..n {
+                    salidas_previas[u] = self.vertices[u].dato.salida_ponderada();
+                }
+
+                let mut entradas_paso: Vec<Vec<f64>> = Vec::with_capacity(n);
+
+                for u in 0..n {
+                    if entrantes[u].is_empty() {
+                        entradas_paso.push(Vec::new());
+                        let val = self.vertices[u].dato.valor_actual;
+                        energias_recibidas[u] = val;
+                        nuevos_valores[u] = val;
+                    } else {
+                        let mut entradas_u = Vec::with_capacity(entrantes[u].len());
+                        let mut producto_punto = 0.0;
+                        for (&p, &w) in entrantes[u].iter().zip(pesos_entrantes[u].iter()) {
+                            let s = salidas_previas[p];
+                            entradas_u.push(s);
+                            producto_punto += s * w;
+                        }
+
+                        let z = producto_punto + self.vertices[u].dato.sesgo;
+                        let val_nuevo = match funcion {
+                            FuncionActivacion::Sigmoide => 1.0 / (1.0 + (-z).exp()),
+                            FuncionActivacion::Relu => z.max(0.0),
+                            FuncionActivacion::Tanh => z.tanh(),
+                            FuncionActivacion::Escalon => {
+                                if z >= 0.0 {
+                                    1.0
+                                } else {
+                                    0.0
+                                }
+                            }
+                        };
+
+                        entradas_paso.push(entradas_u);
+                        energias_recibidas[u] = producto_punto;
+                        nuevos_valores[u] = val_nuevo;
+                    }
+                }
+
+                for u in 0..n {
+                    self.vertices[u].dato.set_valor(nuevos_valores[u]);
+                }
+
+                ultimas_energias_recibidas.copy_from_slice(&energias_recibidas);
+                historial.push((entradas_paso, nuevos_valores.clone()));
+                pasos_totales += 1;
+            }
+
+            if historial.is_empty() {
+                break;
+            }
+
+            let ultimo_t = historial.len() - 1;
+            let valores_finales = &historial[ultimo_t].1;
+
+            mse_actual = valores_finales
+                .iter()
+                .map(|&y| {
+                    let e = objetivo_esperado - y;
+                    0.5 * e * e
+                })
+                .sum::<f64>()
+                / n as f64;
+            energia_media_actual = valores_finales.iter().sum::<f64>() / n as f64;
+
+            if mse_inicial.is_none() {
+                mse_inicial = Some(mse_actual);
+                energia_media_inicial = Some(energia_media_actual);
+                curva_temporal.push(PuntoTemporalPerdida {
+                    tiempo_ms: inicio.elapsed().as_secs_f64() * 1000.0,
+                    pasos: pasos_totales,
+                    mse: mse_actual,
+                    energia_media: energia_media_actual,
+                });
+            }
+
+            // 2. Retropropagación a través del tiempo (BPTT)
+            let mut errores_futuros = vec![0.0; n];
+
+            for t in (0..historial.len()).rev() {
+                let (ref entradas_t, ref valores_t) = historial[t];
+                let mut errores_paso_anterior = vec![0.0; n];
+
+                for u in 0..n {
+                    if entradas_t[u].is_empty() {
+                        continue;
+                    }
+
+                    let error_objetivo = if t == ultimo_t {
+                        objetivo_esperado - valores_t[u]
+                    } else {
+                        0.0
+                    };
+                    let error_u = (error_objetivo + errores_futuros[u]).clamp(-5.0, 5.0);
+
+                    self.vertices[u].dato.set_valor(valores_t[u]);
+                    let res = self.vertices[u].dato.backprop(
+                        &entradas_t[u],
+                        &mut pesos_entrantes[u],
+                        error_u,
+                        tasa_aprendizaje,
+                        funcion,
+                    );
+
+                    let delta_inh =
+                        (tasa_aprendizaje * res.delta * valores_t[u]).clamp(-0.05, 0.05);
+                    self.vertices[u].dato.ajustar_peso_inherente(delta_inh);
+
+                    for (k, &p_idx) in entrantes[u].iter().enumerate() {
+                        errores_paso_anterior[p_idx] += res.errores_para_entradas[k];
+                    }
+                }
+
+                errores_futuros = errores_paso_anterior;
+            }
+
+            for u in 0..n {
+                self.vertices[u]
+                    .dato
+                    .set_valor(historial[ultimo_t].1[u]);
+            }
+
+            ventanas_bptt += 1;
+
+            let transcurrido = inicio.elapsed();
+            if !intervalo_muestreo.is_zero() && transcurrido >= proximo_muestreo {
+                curva_temporal.push(PuntoTemporalPerdida {
+                    tiempo_ms: transcurrido.as_secs_f64() * 1000.0,
+                    pasos: pasos_totales,
+                    mse: mse_actual,
+                    energia_media: energia_media_actual,
+                });
+                while proximo_muestreo <= transcurrido {
+                    proximo_muestreo += intervalo_muestreo;
+                }
+            }
+        }
+
+        let duracion_real = inicio.elapsed();
+
+        // Guardamos los pesos aprendidos de vuelta en las aristas del grafo
+        for u in 0..n {
+            let id_u = self.vertices[u].dato.id.clone();
+            for (k, &p_idx) in entrantes[u].iter().enumerate() {
+                let w_fin = pesos_entrantes[u][k];
+                let mut aux = self.vertices[p_idx].vecinos.p.clone();
+                while let Some(nodo) = aux {
+                    if nodo.borrow().d.destino.id == id_u {
+                        nodo.borrow_mut().d.peso_topologico = w_fin;
+                        break;
+                    }
+                    let sig = nodo.borrow().get_s();
+                    aux = sig;
+                }
+            }
+        }
+
+        // Registramos punto final si no coincidió ya con el último muestreo
+        if curva_temporal
+            .last()
+            .map(|p| p.pasos != pasos_totales)
+            .unwrap_or(true)
+        {
+            curva_temporal.push(PuntoTemporalPerdida {
+                tiempo_ms: duracion_real.as_secs_f64() * 1000.0,
+                pasos: pasos_totales,
+                mse: mse_actual,
+                energia_media: energia_media_actual,
+            });
+        }
+
+        let perdida_energia_media = (0..n)
+            .map(|u| (ultimas_energias_recibidas[u] - self.vertices[u].dato.valor_actual).max(0.0))
+            .sum::<f64>()
+            / n as f64;
+
+        MetricasRnn {
+            pasos_totales,
+            ventanas_bptt,
+            duracion_real,
+            mse_inicial: mse_inicial.unwrap_or(0.0),
+            mse_final: mse_actual,
+            energia_media_inicial: energia_media_inicial.unwrap_or(0.0),
+            energia_media_final: energia_media_actual,
+            perdida_energia_media,
+            curva_temporal,
+        }
+    }
+}
+
+/// Iterador perezoso (streaming) que decodifica línea a línea un archivo `.g6`
+/// devolviendo cada benchmark como un `Grafo<Neurona>`.
+pub struct IteradorArchivoGraph6 {
+    lineas: Lines<BufReader<File>>,
+    numero_linea: usize,
+    peso_inherente: f64,
+    peso_topologico: f64,
+}
+
+impl Iterator for IteradorArchivoGraph6 {
+    type Item = Result<Grafo<Neurona>, ErrorGraph6>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        for linea_res in self.lineas.by_ref() {
+            self.numero_linea += 1;
+            let linea_raw = match linea_res {
+                Ok(l) => l,
+                Err(e) => return Some(Err(ErrorGraph6::ErrorIo(e.to_string()))),
+            };
+            let linea = linea_raw.trim();
+            if linea.is_empty() || linea == CABECERA_GRAPH6 {
+                continue;
+            }
+
+            let res = Grafo::desde_graph6_con_pesos(
+                linea,
+                self.peso_inherente,
+                self.peso_topologico,
+            )
+            .map_err(|detalle| ErrorGraph6::ErrorEnLinea {
+                linea: self.numero_linea,
+                detalle: Box::new(detalle),
+            });
+            return Some(res);
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -939,5 +1434,132 @@ mod tests {
 
         assert!((w_0_1 - 1.0).abs() > 1e-6);
         assert!((w_1_0 - 1.0).abs() > 1e-6);
+    }
+
+    #[test]
+    fn decodificar_petersen_graph6_en_grafo_de_neuronas() {
+        let mut petersen = Grafo::desde_graph6("IheA@GUAo").expect("Petersen graph6 válido");
+
+        assert_eq!(petersen.num_vertices, 10);
+        assert_eq!(petersen.vertices.len(), 10);
+        assert_eq!(petersen.num_aristas_no_dirigidas(), 15);
+
+        // Verificamos que cada nodo sea una Neurona N0..N9 y tenga grado 3 (grafo 3-regular)
+        for i in 0..10 {
+            assert_eq!(petersen.vertices[i].dato.id, format!("N{}", i));
+            assert_eq!(petersen.grado_vertice(i), Some(3));
+        }
+
+        // Comprobamos adyacencias clave (pentágono, radio, estrella) y no-adyacencias
+        let n0 = petersen.obtener_vertice(Neurona::new("N0", 1.0)).unwrap();
+        assert!(n0.buscar_vecino(Neurona::new("N1", 1.0)));
+        assert!(n0.buscar_vecino(Neurona::new("N4", 1.0)));
+        assert!(n0.buscar_vecino(Neurona::new("N5", 1.0)));
+        assert!(!n0.buscar_vecino(Neurona::new("N2", 1.0)));
+
+        // Verificamos integración completa ejecutando propagación neuronal sobre el grafo decodificado
+        petersen.propagacion_neuronal("N0", 1.0, 0.9, 0.5, FuncionActivacion::Sigmoide);
+        for vert in &petersen.vertices {
+            assert!(vert.dato.valor_actual > 0.0);
+        }
+    }
+
+    #[test]
+    fn cargar_suite_benchmark_graph6_con_pesos_y_config() {
+        let suite = "\
+>>graph6<<
+DqK
+D~{
+
+Gr`HOk
+IheA@GUAo
+";
+        let grafos = Grafo::cargar_benchmark_graph6_con_pesos(suite, 0.75, 0.5)
+            .expect("Suite graph6 válida");
+
+        assert_eq!(grafos.len(), 4);
+
+        // C5 (5 vértices, 5 aristas)
+        assert_eq!(grafos[0].num_vertices, 5);
+        assert_eq!(grafos[0].num_aristas_no_dirigidas(), 5);
+        assert!((grafos[0].vertices[0].dato.peso_inherente - 0.75).abs() < 1e-9);
+
+        // K5 (5 vértices, 10 aristas)
+        assert_eq!(grafos[1].num_vertices, 5);
+        assert_eq!(grafos[1].num_aristas_no_dirigidas(), 10);
+
+        // Hipercubo Q3 (8 vértices, 12 aristas, 3-regular)
+        assert_eq!(grafos[2].num_vertices, 8);
+        assert_eq!(grafos[2].num_aristas_no_dirigidas(), 12);
+        for i in 0..8 {
+            assert_eq!(grafos[2].grado_vertice(i), Some(3));
+        }
+
+        // Petersen (10 vértices, 15 aristas)
+        assert_eq!(grafos[3].num_vertices, 10);
+        assert_eq!(grafos[3].num_aristas_no_dirigidas(), 15);
+
+        // Configuración personalizada de neuronas
+        let personalizado = Grafo::desde_graph6_con_config(
+            "Bw",
+            |i| Neurona::con_parametros(&format!("B{}", i), 0.1 * i as f64, -0.2, 1.5),
+            0.25,
+        )
+        .unwrap();
+        assert_eq!(personalizado.vertices[2].dato.id, "B2");
+        assert!((personalizado.vertices[2].dato.sesgo - (-0.2)).abs() < 1e-9);
+        assert!((personalizado.vertices[2].dato.peso_inherente - 1.5).abs() < 1e-9);
+        let w = personalizado.vertices[0]
+            .obtener_vecino(Neurona::new("B1", 1.0))
+            .unwrap()
+            .borrow()
+            .d
+            .peso_topologico;
+        assert!((w - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cargar_benchmark_desde_archivo_g6() {
+        let ruta = std::env::temp_dir().join("arena_perceptron_benchmark_test.g6");
+        std::fs::write(&ruta, ">>graph6<<DqK\nIheA@GUAo\n").expect("Escribir .g6 temporal");
+
+        let resultado = Grafo::desde_archivo_graph6(&ruta);
+        let _ = std::fs::remove_file(&ruta);
+
+        let grafos = resultado.expect("Leer .g6 temporal");
+        assert_eq!(grafos.len(), 2);
+        assert_eq!(grafos[0].num_vertices, 5);
+        assert_eq!(grafos[1].num_vertices, 10);
+    }
+
+    #[test]
+    fn validar_base_de_datos_g6_completa() {
+        let dir = Path::new("src/base_de_datos");
+        if !dir.exists() {
+            return;
+        }
+
+        let archivos =
+            crate::Graph6::listar_archivos_graph6(dir).expect("Listar archivos .g6 de la base");
+        assert!(!archivos.is_empty());
+
+        let mut total_grafos = 0usize;
+        for ruta in &archivos {
+            let resumen = crate::Graph6::estadisticas_archivo_graph6(ruta)
+                .unwrap_or_else(|e| panic!("Fallo validando {:?}: {}", ruta, e));
+            assert!(resumen.total_grafos > 0);
+            total_grafos += resumen.total_grafos;
+
+            // Instanciamos el primer grafo de cada archivo como Grafo<Neurona> en modo streaming
+            let mut iter = Grafo::iterar_archivo_graph6(ruta).expect("Abrir iterador .g6");
+            let primero = iter
+                .next()
+                .expect("Archivo debe tener al menos un grafo")
+                .expect("Primer grafo válido");
+            assert!(primero.num_vertices > 0);
+            assert_eq!(primero.vertices[0].dato.id, "N0");
+        }
+
+        assert!(total_grafos >= 20_000);
     }
 }
