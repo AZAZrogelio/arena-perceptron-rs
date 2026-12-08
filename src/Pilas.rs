@@ -21,3 +21,9 @@ impl<T> Pila<T> {
         self.datos.is_empty()
     }
 }
+
+impl<T> Default for Pila<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}

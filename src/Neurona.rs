@@ -134,12 +134,13 @@ impl Neurona {
 
     /// Aplica directamente una función de activación a un potencial `z`.
     pub fn activar_valor(&mut self, z: f64, funcion: FuncionActivacion) -> f64 {
+        let z_seguro = if z.is_finite() { z } else { 0.0 };
         self.valor_actual = match funcion {
-            FuncionActivacion::Sigmoide => 1.0 / (1.0 + (-z).exp()),
-            FuncionActivacion::Relu => z.max(0.0),
-            FuncionActivacion::Tanh => z.tanh(),
+            FuncionActivacion::Sigmoide => 1.0 / (1.0 + (-z_seguro.clamp(-500.0, 500.0)).exp()),
+            FuncionActivacion::Relu => z_seguro.max(0.0),
+            FuncionActivacion::Tanh => z_seguro.tanh(),
             FuncionActivacion::Escalon => {
-                if z >= 0.0 {
+                if z_seguro >= 0.0 {
                     1.0
                 } else {
                     0.0

@@ -11,6 +11,10 @@ use std::io::{BufRead, BufReader, Lines};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+type ConexionesEntrada = (Vec<usize>, Vec<f64>, Vec<f64>);
+type PasoHistorialRnn = (Vec<Vec<f64>>, Vec<f64>, Vec<f64>);
+type PasoHistorialMetricas = (Vec<Vec<f64>>, Vec<f64>);
+
 /// Punto muestreado de la evolución de pérdida de información a lo largo del tiempo.
 #[derive(Debug, Clone)]
 pub struct PuntoTemporalPerdida {
@@ -133,29 +137,29 @@ impl<T> Grafo<T> {
         print!("DFS: ");
 
         while !pila.es_vacia() {
-            if let Some(dato_actual) = pila.pop() {
-                if !visitados.contains(&dato_actual) {
-                    visitados.push(dato_actual.clone());
-                    print!("[{:?}] -> ", dato_actual);
+            if let Some(dato_actual) = pila.pop()
+                && !visitados.contains(&dato_actual)
+            {
+                visitados.push(dato_actual.clone());
+                print!("[{:?}] -> ", dato_actual);
 
-                    for vertice_grafo in &self.vertices {
-                        if vertice_grafo.dato == dato_actual {
-                            let mut aux_vecino = vertice_grafo.vecinos.p.clone();
+                for vertice_grafo in &self.vertices {
+                    if vertice_grafo.dato == dato_actual {
+                        let mut aux_vecino = vertice_grafo.vecinos.p.clone();
 
-                            while let Some(nodo_vecino) = aux_vecino {
-                                // MODIFICACIÓN: Extraemos el destino desde la Arista
-                                let arista = nodo_vecino.borrow().d.clone();
-                                let dato_vecino = arista.destino;
+                        while let Some(nodo_vecino) = aux_vecino {
+                            // MODIFICACIÓN: Extraemos el destino desde la Arista
+                            let arista = nodo_vecino.borrow().d.clone();
+                            let dato_vecino = arista.destino;
 
-                                if !visitados.contains(&dato_vecino) {
-                                    pila.add(dato_vecino);
-                                }
-
-                                let sig = nodo_vecino.borrow().get_s();
-                                aux_vecino = sig;
+                            if !visitados.contains(&dato_vecino) {
+                                pila.add(dato_vecino);
                             }
-                            break;
+
+                            let sig = nodo_vecino.borrow().get_s();
+                            aux_vecino = sig;
                         }
+                        break;
                     }
                 }
             }
@@ -291,6 +295,12 @@ impl<T> Grafo<T> {
             .map(|v| v.vecinos.nelement() as usize)
             .sum();
         total_dirigidas / 2
+    }
+}
+
+impl<T> Default for Grafo<T> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -465,11 +475,10 @@ impl Grafo<Neurona> {
                 while let Some(nodo) = aux {
                     let destino_id = nodo.borrow().d.destino.id.clone();
                     if let Some(v) = self.vertices.iter().position(|vert| vert.dato.id == destino_id)
+                        && distancias[v].is_none()
                     {
-                        if distancias[v].is_none() {
-                            distancias[v] = Some(dist_u + 1);
-                            cola.add(v);
-                        }
+                        distancias[v] = Some(dist_u + 1);
+                        cola.add(v);
                     }
                     let sig = nodo.borrow().get_s();
                     aux = sig;
@@ -479,7 +488,7 @@ impl Grafo<Neurona> {
 
         // Guardamos las entradas y pesos usados en cada neurona para la fase de backpropagation
         // (indices_predecesores, valores_entrada, pesos_topologicos)
-        let mut conexiones_entrada: Vec<(Vec<usize>, Vec<f64>, Vec<f64>)> =
+        let mut conexiones_entrada: Vec<ConexionesEntrada> =
             vec![(Vec::new(), Vec::new(), Vec::new()); n];
 
         println!("=== PROPAGACIÓN NEURONAL (Origen: {}) ===", id_origen);
@@ -517,20 +526,20 @@ impl Grafo<Neurona> {
             let mut pesos = Vec::new();
 
             for (p_idx, vert_p) in self.vertices.iter().enumerate() {
-                if let Some(dist_p) = distancias[p_idx] {
-                    if dist_p < dist_u {
-                        let mut aux = vert_p.vecinos.p.clone();
-                        while let Some(nodo) = aux {
-                            let arista = nodo.borrow().d.clone();
-                            if arista.destino.id == id_u {
-                                preds.push(p_idx);
-                                entradas.push(vert_p.dato.salida_ponderada());
-                                pesos.push(arista.peso_topologico);
-                                break;
-                            }
-                            let sig = nodo.borrow().get_s();
-                            aux = sig;
+                if let Some(dist_p) = distancias[p_idx]
+                    && dist_p < dist_u
+                {
+                    let mut aux = vert_p.vecinos.p.clone();
+                    while let Some(nodo) = aux {
+                        let arista = nodo.borrow().d.clone();
+                        if arista.destino.id == id_u {
+                            preds.push(p_idx);
+                            entradas.push(vert_p.dato.salida_ponderada());
+                            pesos.push(arista.peso_topologico);
+                            break;
                         }
+                        let sig = nodo.borrow().get_s();
+                        aux = sig;
                     }
                 }
             }
@@ -724,8 +733,8 @@ impl Grafo<Neurona> {
         let mut entrantes: Vec<Vec<usize>> = vec![Vec::new(); n];
         let mut pesos_entrantes: Vec<Vec<f64>> = vec![Vec::new(); n];
 
-        for p_idx in 0..n {
-            let mut aux = self.vertices[p_idx].vecinos.p.clone();
+        for (p_idx, vert_p) in self.vertices.iter().enumerate() {
+            let mut aux = vert_p.vecinos.p.clone();
             while let Some(nodo) = aux {
                 let arista = nodo.borrow().d.clone();
                 if let Some(u_idx) = self
@@ -765,8 +774,7 @@ impl Grafo<Neurona> {
 
         while inicio.elapsed() < duracion_limite {
             // Historial de la ventana: (entradas_por_neurona, valores_activacion, energias_recibidas)
-            let mut historial: Vec<(Vec<Vec<f64>>, Vec<f64>, Vec<f64>)> =
-                Vec::with_capacity(VENTANA_BPTT);
+            let mut historial: Vec<PasoHistorialRnn> = Vec::with_capacity(VENTANA_BPTT);
 
             // 1. Propagación recurrente hacia adelante (permite que la señal vuelva a neuronas previas)
             for _ in 0..VENTANA_BPTT {
@@ -1054,8 +1062,8 @@ impl Grafo<Neurona> {
         let mut entrantes: Vec<Vec<usize>> = vec![Vec::new(); n];
         let mut pesos_entrantes: Vec<Vec<f64>> = vec![Vec::new(); n];
 
-        for p_idx in 0..n {
-            let mut aux = self.vertices[p_idx].vecinos.p.clone();
+        for (p_idx, vert_p) in self.vertices.iter().enumerate() {
+            let mut aux = vert_p.vecinos.p.clone();
             while let Some(nodo) = aux {
                 let (dest_id, peso) = {
                     let b = nodo.borrow();
@@ -1089,7 +1097,7 @@ impl Grafo<Neurona> {
         let mut salidas_previas = vec![0.0; n];
         let mut nuevos_valores = vec![0.0; n];
         let mut energias_recibidas = vec![0.0; n];
-        let mut historial: Vec<(Vec<Vec<f64>>, Vec<f64>)> = Vec::with_capacity(VENTANA_BPTT);
+        let mut historial: Vec<PasoHistorialMetricas> = Vec::with_capacity(VENTANA_BPTT);
 
         loop {
             if ventanas_bptt > 0 && inicio.elapsed() >= duracion_limite {
@@ -1126,12 +1134,15 @@ impl Grafo<Neurona> {
                         }
 
                         let z = producto_punto + self.vertices[u].dato.sesgo;
+                        let z_seguro = if z.is_finite() { z } else { 0.0 };
                         let val_nuevo = match funcion {
-                            FuncionActivacion::Sigmoide => 1.0 / (1.0 + (-z).exp()),
-                            FuncionActivacion::Relu => z.max(0.0),
-                            FuncionActivacion::Tanh => z.tanh(),
+                            FuncionActivacion::Sigmoide => {
+                                1.0 / (1.0 + (-z_seguro.clamp(-500.0, 500.0)).exp())
+                            }
+                            FuncionActivacion::Relu => z_seguro.max(0.0),
+                            FuncionActivacion::Tanh => z_seguro.tanh(),
                             FuncionActivacion::Escalon => {
-                                if z >= 0.0 {
+                                if z_seguro >= 0.0 {
                                     1.0
                                 } else {
                                     0.0

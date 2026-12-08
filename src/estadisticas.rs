@@ -262,17 +262,13 @@ impl Estadisticas {
         // 2. Tabla numérica comparativa completa (aquí se ve cómo SÍ se separan las topologías)
         println!("\n--- 📊 MATRIZ MULTIDIMENSIONAL DE TOPOLOGÍAS (ordenadas por Puntaje Global) ---");
         println!(
-            "{:<3} {:<22} {:>4} {:>4} {:>5} {:>5} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}  {}",
-            "#", "Archivo (.g6)", "V", "E", "β1", "Clus", "Mem", "XOR%", "Div%", "Rob%", "Dif%", "Glob", "Máximo Provecho"
+            "{:<3} {:<22} {:>4} {:>4} {:>5} {:>5} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}  Máximo Provecho",
+            "#", "Archivo (.g6)", "V", "E", "β1", "Clus", "Mem", "XOR%", "Div%", "Rob%", "Dif%", "Glob"
         );
         println!("{}", "-".repeat(126));
 
         for (i, p) in self.perfiles.iter().enumerate() {
-            let nombre_corto = if p.origen_archivo.len() > 22 {
-                format!("{}..", &p.origen_archivo[..20])
-            } else {
-                p.origen_archivo.clone()
-            };
+            let nombre_corto = truncar_texto(&p.origen_archivo, 22);
             println!(
                 "{:>2}. {:<22} {:>4} {:>4} {:>5} {:>5.2} {:>6.2} {:>5.1}% {:>5.1}% {:>5.1}% {:>5.1}% {:>6.1}  {}",
                 i + 1,
@@ -348,10 +344,10 @@ impl Estadisticas {
         for p in &self.perfiles {
             writeln!(
                 w,
-                "{},{},\"{}\",{},{},{:.6},{:.4},{:.4},{},{:.4},{},{:.4},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.6},{:.4},{:.4},{:.4},{:.2},\"{}\"",
-                p.origen_archivo,
+                "{},{},{},{},{},{:.6},{:.4},{:.4},{},{:.4},{},{:.4},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.6},{:.4},{:.4},{:.4},{:.2},{}",
+                escapar_csv(&p.origen_archivo),
                 p.indice_en_archivo,
-                p.tipo_topologia,
+                escapar_csv(&p.tipo_topologia),
                 p.num_neuronas,
                 p.num_aristas,
                 p.densidad,
@@ -373,13 +369,90 @@ impl Estadisticas {
                 p.f1_cupid,
                 p.eficiencia_topologica,
                 p.puntaje_global,
-                p.mejor_provecho
+                escapar_csv(&p.mejor_provecho)
             )
             .map_err(|e| e.to_string())?;
         }
 
         w.flush().map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Devuelve los `k` perfiles mejor evaluados según `puntaje_global`.
+    pub fn top_mejores(&self, k: usize) -> &[PerfilTopologia] {
+        let lim = k.min(self.perfiles.len());
+        &self.perfiles[..lim]
+    }
+
+    /// Devuelve etiquetas de campeonatos/destacados de una topología dentro del tablero estadístico.
+    pub fn insignias_topologia(&self, archivo: &str, indice: usize) -> Vec<&'static str> {
+        let mut insignias = Vec::new();
+        let coincide = |p: &PerfilTopologia| p.origen_archivo == archivo && p.indice_en_archivo == indice;
+
+        if self.perfiles.first().is_some_and(coincide) {
+            insignias.push("⭐ #1 Global");
+        }
+        if self
+            .perfiles
+            .iter()
+            .max_by(|a, b| a.capacidad_memoria.total_cmp(&b.capacidad_memoria))
+            .is_some_and(coincide)
+        {
+            insignias.push("🧠 Top Memoria");
+        }
+        if self
+            .perfiles
+            .iter()
+            .max_by(|a, b| a.exactitud_xor_temporal.total_cmp(&b.exactitud_xor_temporal))
+            .is_some_and(coincide)
+        {
+            insignias.push("⚡ Top XOR");
+        }
+        if self
+            .perfiles
+            .iter()
+            .max_by(|a, b| a.indice_no_oversmoothing.total_cmp(&b.indice_no_oversmoothing))
+            .is_some_and(coincide)
+        {
+            insignias.push("🌊 Top Diversidad");
+        }
+        if self
+            .perfiles
+            .iter()
+            .max_by(|a, b| a.robustez_fallo.total_cmp(&b.robustez_fallo))
+            .is_some_and(coincide)
+        {
+            insignias.push("🛡️ Top Robustez");
+        }
+        if self
+            .perfiles
+            .iter()
+            .max_by(|a, b| a.velocidad_difusion.total_cmp(&b.velocidad_difusion))
+            .is_some_and(coincide)
+        {
+            insignias.push("🚀 Top Difusión");
+        }
+        if self
+            .perfiles
+            .iter()
+            .max_by(|a, b| a.eficiencia_topologica.total_cmp(&b.eficiencia_topologica))
+            .is_some_and(coincide)
+        {
+            insignias.push("⚙️ Top Eficiencia");
+        }
+        if self
+            .perfiles
+            .iter()
+            .max_by(|a, b| {
+                a.exactitud_cupid
+                    .total_cmp(&b.exactitud_cupid)
+                    .then_with(|| a.f1_cupid.total_cmp(&b.f1_cupid))
+            })
+            .is_some_and(|p| p.exactitud_cupid > 0.0 && coincide(p))
+        {
+            insignias.push("🏆 #1 Cupid");
+        }
+        insignias
     }
 }
 
@@ -634,7 +707,7 @@ fn evaluar_dinamica_reservorio(adj: &[Vec<usize>], semilla: u64) -> (f64, f64, f
     for u in 0..n {
         let mut fila = Vec::with_capacity(adj[u].len());
         for &v in &adj[u] {
-            let signo = if ((u * 31 + v * 17) ^ (semilla as usize)) % 2 == 0 {
+            let signo = if ((u * 31 + v * 17) ^ (semilla as usize)).is_multiple_of(2) {
                 1.0
             } else {
                 -1.0
@@ -665,8 +738,7 @@ fn evaluar_dinamica_reservorio(adj: &[Vec<usize>], semilla: u64) -> (f64, f64, f
     let mut suma_diversidad = 0.0;
     let mut muestras_div = 0usize;
 
-    for t in 0..TOTAL_PASOS {
-        let ut = senal_u[t];
+    for (t, &ut) in senal_u.iter().enumerate() {
         for u in 0..n {
             let mut acc = w_in[u] * ut;
             for (k, &v) in adj[u].iter().enumerate() {
@@ -919,10 +991,10 @@ fn calcular_puntajes_y_nichos(perfiles: &mut [PerfilTopologia]) {
         let s_dif = p.velocidad_difusion.clamp(0.0, 1.0);
         let s_cupid = ((p.exactitud_cupid - 0.50) * 2.0).clamp(0.0, 1.0);
 
-        // Eficiencia: calidad dinámica + aprendizaje dividida por costo logarítmico de tamaño
+        // Eficiencia: calidad dinámica + aprendizaje (pesos suman 1.0) dividida por costo logarítmico
         let costo = ((p.num_neuronas + p.num_aristas) as f64 + 2.0).log2();
         p.eficiencia_topologica =
-            (10.0 * (0.35 * s_mem + 0.35 * s_xor + 0.30 * s_div + 0.20 * s_cupid)) / costo;
+            (10.0 * (0.30 * s_mem + 0.30 * s_xor + 0.20 * s_div + 0.20 * s_cupid)) / costo;
 
         // Puntaje global balanceado (0..100) ponderando todos los ejes físicos y computacionales
         p.puntaje_global = 100.0
@@ -1008,8 +1080,8 @@ fn ridge_regression(x: &[&[f64]], y: &[f64], lambda: f64) -> Option<Vec<f64>> {
     for col in 0..p {
         let mut pivote = col;
         let mut max_val = a[col][col].abs();
-        for r in (col + 1)..p {
-            let val = a[r][col].abs();
+        for (r, fila) in a.iter().enumerate().take(p).skip(col + 1) {
+            let val = fila[col].abs();
             if val > max_val {
                 max_val = val;
                 pivote = r;
@@ -1021,8 +1093,8 @@ fn ridge_regression(x: &[&[f64]], y: &[f64], lambda: f64) -> Option<Vec<f64>> {
         a.swap(col, pivote);
 
         let diag = a[col][col];
-        for c in col..=p {
-            a[col][c] /= diag;
+        for val in a[col].iter_mut().take(p + 1).skip(col) {
+            *val /= diag;
         }
 
         for r in 0..p {
@@ -1077,6 +1149,20 @@ fn correlacion_cuadrada(y_true: &[f64], y_pred: &[f64]) -> f64 {
 fn barra(fraccion: f64) -> String {
     let llenos = (fraccion.clamp(0.0, 1.0) * 10.0).round() as usize;
     format!("{}{}", "█".repeat(llenos), "░".repeat(10 - llenos))
+}
+
+fn truncar_texto(texto: &str, max_chars: usize) -> String {
+    let total = texto.chars().count();
+    if total > max_chars && max_chars >= 2 {
+        let prefijo: String = texto.chars().take(max_chars - 2).collect();
+        format!("{}..", prefijo)
+    } else {
+        texto.to_string()
+    }
+}
+
+fn escapar_csv(valor: &str) -> String {
+    format!("\"{}\"", valor.replace('"', "\"\""))
 }
 
 #[cfg(test)]
@@ -1139,5 +1225,36 @@ mod tests {
         // Petersen debe superar claramente al grafo aislado en memoria y puntaje global
         assert!(p_pet.capacidad_memoria > p_ais.capacidad_memoria);
         assert!(p_pet.puntaje_global > p_ais.puntaje_global + 20.0);
+    }
+
+    #[test]
+    fn exportar_csv_escapa_nombres_con_comas() {
+        let con_coma = dummy("G_4K<6AK<0,5V150_.g6", 4, "IheA@GUAo");
+        let lista = [&con_coma];
+        let stats = Estadisticas::analizar_topologias(&lista, &[], 1);
+
+        let ruta = std::env::temp_dir().join("test_estadisticas_comas.csv");
+        stats.exportar_csv(&ruta).expect("Exportar CSV válido");
+        let contenido = std::fs::read_to_string(&ruta).expect("Leer CSV");
+        let _ = std::fs::remove_file(&ruta);
+
+        let mut lineas = contenido.lines();
+        let cabecera = lineas.next().unwrap();
+        let fila = lineas.next().unwrap();
+        assert!(fila.starts_with("\"G_4K<6AK<0,5V150_.g6\",4,"));
+        // Contamos campos respetando comillas para verificar que cabecera y fila coinciden exactamente
+        let contar_campos = |s: &str| -> usize {
+            let mut en_comillas = false;
+            let mut campos = 1usize;
+            for ch in s.chars() {
+                match ch {
+                    '"' => en_comillas = !en_comillas,
+                    ',' if !en_comillas => campos += 1,
+                    _ => {}
+                }
+            }
+            campos
+        };
+        assert_eq!(contar_campos(cabecera), contar_campos(fila));
     }
 }

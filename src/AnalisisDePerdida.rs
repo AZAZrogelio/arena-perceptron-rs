@@ -232,8 +232,7 @@ impl AnalisisDePerdida {
                         Ok((mut ok, mut err)) => {
                             self.resultados.append(&mut ok);
                             self.errores.append(&mut err);
-                            self.resultados
-                                .sort_by(|a, b| a.mse_final.total_cmp(&b.mse_final));
+                            self.resultados.sort_by(comparar_resultados_perdida);
                             self.tiempo_total_analisis = inicio_global.elapsed();
                             self.motor_usado = format!(
                                 "Híbrido CPU ({} hilos) + GPU ({} | lotes de {} grafos)",
@@ -347,9 +346,8 @@ impl AnalisisDePerdida {
             self.errores.append(&mut err);
         }
 
-        // Ordenamos de MENOR a MAYOR pérdida de información (MSE final)
-        self.resultados
-            .sort_by(|a, b| a.mse_final.total_cmp(&b.mse_final));
+        // Ordenamos de MENOR a MAYOR pérdida de información (MSE final) con desempate determinista
+        self.resultados.sort_by(comparar_resultados_perdida);
         self.tiempo_total_analisis = inicio_global.elapsed();
     }
 
@@ -372,7 +370,7 @@ impl AnalisisDePerdida {
             vistos.entry(res.origen_archivo.as_str()).or_insert(res);
         }
         let mut mejores: Vec<&ResultadoPerdida> = vistos.into_values().collect();
-        mejores.sort_by(|a, b| a.mse_final.total_cmp(&b.mse_final));
+        mejores.sort_by(|a, b| comparar_resultados_perdida(a, b));
         mejores
     }
 
@@ -463,8 +461,9 @@ impl AnalisisDePerdida {
 
         println!("--- Top {} grafos con MENOR pérdida de información ---", top_k);
         for (pos, r) in self.top_menor_perdida(top_k).iter().enumerate() {
-            let g6_corto = if r.codigo_g6.len() > 18 {
-                format!("{}...", &r.codigo_g6[..15])
+            let g6_corto = if r.codigo_g6.chars().count() > 18 {
+                let pref: String = r.codigo_g6.chars().take(15).collect();
+                format!("{}...", pref)
             } else {
                 r.codigo_g6.clone()
             };
@@ -546,14 +545,23 @@ fn recolectar_tareas_archivo(
             codigo_g6: linea.to_string(),
         });
 
-        if let Some(max) = limite {
-            if tareas.len() >= max {
-                break;
-            }
+        if let Some(max) = limite
+            && tareas.len() >= max
+        {
+            break;
         }
     }
 
     Ok(tareas)
+}
+
+fn comparar_resultados_perdida(a: &ResultadoPerdida, b: &ResultadoPerdida) -> std::cmp::Ordering {
+    a.mse_final
+        .total_cmp(&b.mse_final)
+        .then_with(|| a.perdida_energia_media.total_cmp(&b.perdida_energia_media))
+        .then_with(|| b.mejora_mse.total_cmp(&a.mejora_mse))
+        .then_with(|| a.origen_archivo.cmp(&b.origen_archivo))
+        .then_with(|| a.indice_en_archivo.cmp(&b.indice_en_archivo))
 }
 
 #[cfg(test)]

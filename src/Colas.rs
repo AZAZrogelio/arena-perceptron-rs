@@ -25,3 +25,9 @@ impl<T> Cola<T> {
         self.datos.is_empty()
     }
 }
+
+impl<T> Default for Cola<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}

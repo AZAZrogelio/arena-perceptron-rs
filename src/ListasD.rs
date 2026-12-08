@@ -182,6 +182,12 @@ impl<T> ListaD<T> {
     }
 }
 
+impl<T> Default for ListaD<T> {
+    fn default() -> Self {
+        Self::nueva()
+    }
+}
+
 impl<T: Clone> Clone for ListaD<T> {
     fn clone(&self) -> Self {
         let mut copia = ListaD::nueva();

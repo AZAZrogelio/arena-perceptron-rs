@@ -16,7 +16,7 @@ pub mod estadisticas;
 use crate::AnalisisDePerdida::AnalisisDePerdida as MotorPerdida;
 use crate::Neurona::FuncionActivacion;
 use crate::PrediccionRelacion::{
-    ParejaCupid, PerfilPersona, PredictorRelacionCupid, leer_pareja_interactiva,
+    PredictorRelacionCupid, ejecutar_interfaz_relacion, mostrar_ejemplos_demostracion,
 };
 use crate::estadisticas::Estadisticas;
 use std::env;
@@ -33,7 +33,7 @@ const DIRECTORIO_GRAFOS: &str = "src/base_de_datos";
 const ARCHIVO_CUPID_CSV: &str = "src/base_de_datos_Entrenamiento/cupid_algorithm_dataset.csv";
 
 /// Tiempo delimitado por iteración en milisegundos (200 ms = 0.2 s; ej. 2000 = 2.0 s).
-const TIEMPO_POR_ITERACION_MS: u64 = 400;
+const TIEMPO_POR_ITERACION_MS: u64 = 100;
 
 /// Límite de grafos por archivo `.g6`.
 /// `None` = SIN LÍMITE (procesa absolutamente todos los grafos de todos los archivos).
@@ -46,7 +46,7 @@ const NUM_HILOS_CPU: Option<usize> = None;
 
 /// `true` = modo híbrido CPU (Ryzen) + GPU NVIDIA (RTX 4060 vía CUDA/PTX nativo).
 /// `false` = solo CPU multihilo (12 grafos simultáneos, 1 hilo dedicado por grafo durante 0.2s).
-const USAR_GPU_RTX: bool = true;
+const USAR_GPU_RTX: bool = false;
 
 /// Cuántos grafos corren en paralelo en la RTX 4060 durante cada ventana de `TIEMPO_POR_ITERACION_MS`.
 /// Fórmula del tiempo total ≈ (Total de grafos / GRAFOS_SIMULTANEOS_GPU) * (TIEMPO_POR_ITERACION_MS / 1000).
@@ -167,82 +167,17 @@ fn main() {
                 );
             }
 
-            // === FASE 4: Detectar si la relación va por buen camino ===
-            if let Some(mi_pareja) = leer_pareja_interactiva() {
-                predictor.mostrar_diagnostico("TU RELACIÓN", &mi_pareja);
-            } else {
+            // === FASE 4: Interfaz interactiva de evaluación con selección de neurona de Estadísticas ===
+            if !ejecutar_interfaz_relacion(&predictor, &stats) {
                 println!(
-                    "\n(Modo demostración: ejecuta en una terminal interactiva y responde 's' para ingresar tus propios datos)"
+                    "\n(Modo demostración: ejecuta en una terminal interactiva para elegir tu neurona y llenar el cuestionario 1, 2, 3, 4...)"
                 );
-
-                let ejemplo_buen_camino = ParejaCupid {
-                    persona_a: PerfilPersona {
-                        edad: 25.0,
-                        educacion: 3,
-                        ubicacion: "Urban".to_string(),
-                        campo_carrera: "Tech".to_string(),
-                        ambicion_carrera: 0.72,
-                        apertura: 0.70,
-                        extraversion: 0.65,
-                        amabilidad: 0.80,
-                        responsabilidad: 0.78,
-                        cronotipo: 0.45,
-                        espontaneidad: 0.68,
-                        lenguaje_amor: "Quality Time".to_string(),
-                        expresividad_emocional: 0.76,
-                    },
-                    persona_b: PerfilPersona {
-                        edad: 26.0,
-                        educacion: 3,
-                        ubicacion: "Urban".to_string(),
-                        campo_carrera: "Tech".to_string(),
-                        ambicion_carrera: 0.70,
-                        apertura: 0.68,
-                        extraversion: 0.60,
-                        amabilidad: 0.82,
-                        responsabilidad: 0.75,
-                        cronotipo: 0.50,
-                        espontaneidad: 0.64,
-                        lenguaje_amor: "Quality Time".to_string(),
-                        expresividad_emocional: 0.74,
-                    },
-                };
-
-                let ejemplo_riesgo = ParejaCupid {
-                    persona_a: PerfilPersona {
-                        edad: 22.0,
-                        educacion: 1,
-                        ubicacion: "Rural".to_string(),
-                        campo_carrera: "Creative Arts".to_string(),
-                        ambicion_carrera: 0.15,
-                        apertura: 0.25,
-                        extraversion: 0.90,
-                        amabilidad: 0.25,
-                        responsabilidad: 0.20,
-                        cronotipo: 0.90,
-                        espontaneidad: 0.92,
-                        lenguaje_amor: "Physical Touch".to_string(),
-                        expresividad_emocional: 0.90,
-                    },
-                    persona_b: PerfilPersona {
-                        edad: 46.0,
-                        educacion: 5,
-                        ubicacion: "Urban".to_string(),
-                        campo_carrera: "Law".to_string(),
-                        ambicion_carrera: 0.92,
-                        apertura: 0.85,
-                        extraversion: 0.15,
-                        amabilidad: 0.85,
-                        responsabilidad: 0.92,
-                        cronotipo: 0.10,
-                        espontaneidad: 0.15,
-                        lenguaje_amor: "Receiving Gifts".to_string(),
-                        expresividad_emocional: 0.18,
-                    },
-                };
-
-                predictor.mostrar_diagnostico("Ejemplo A (alta afinidad)", &ejemplo_buen_camino);
-                predictor.mostrar_diagnostico("Ejemplo B (alta fricción)", &ejemplo_riesgo);
+                let mejor_stats = stats.perfiles.first().and_then(|p| {
+                    predictor
+                        .buscar_candidato(&p.origen_archivo, p.indice_en_archivo)
+                        .map(|c| (c, p))
+                });
+                mostrar_ejemplos_demostracion(&predictor, mejor_stats.as_ref());
             }
         }
         Err(err) => {

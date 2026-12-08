@@ -1,5 +1,6 @@
 use crate::AnalisisDePerdida::ResultadoPerdida;
 use crate::Graph6::decodificar_graph6;
+use crate::estadisticas::{Estadisticas, PerfilTopologia};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
@@ -21,6 +22,40 @@ pub const NOMBRES_CARACTERISTICAS: [&str; 14] = [
     "Diferencia de amabilidad",
     "Diferencia de responsabilidad",
     "Diferencia de cronotipo (madrugador/nocturno)",
+    "Diferencia de espontaneidad",
+    "Diferencia de expresividad emocional",
+];
+
+const NOMBRES_FACTORES_FAVOR: [&str; 14] = [
+    "Cercanía de edad",
+    "Nivel educativo compatible",
+    "Misma ubicación",
+    "Entorno de vida compatible",
+    "Mismo campo profesional",
+    "Mismo lenguaje del amor",
+    "Afinidad en ambición profesional",
+    "Afinidad en apertura a experiencias",
+    "Afinidad en extraversión",
+    "Afinidad en amabilidad y empatía",
+    "Afinidad en responsabilidad",
+    "Afinidad en horario/cronotipo",
+    "Afinidad en espontaneidad",
+    "Afinidad en expresividad emocional",
+];
+
+const NOMBRES_FACTORES_FRICCION: [&str; 14] = [
+    "Brecha de edad",
+    "Diferencia de nivel educativo",
+    "Ubicación distinta",
+    "Distancia de entorno (Rural vs Urbano)",
+    "Campos profesionales distintos",
+    "Lenguaje del amor distinto",
+    "Diferencia de ambición profesional",
+    "Diferencia de apertura a experiencias",
+    "Diferencia de extraversión",
+    "Diferencia de amabilidad",
+    "Diferencia de responsabilidad",
+    "Diferencia de horario/cronotipo",
     "Diferencia de espontaneidad",
     "Diferencia de expresividad emocional",
 ];
@@ -58,24 +93,30 @@ impl ParejaCupid {
         let a = &self.persona_a;
         let b = &self.persona_b;
 
-        let diff_edad = ((a.edad - b.edad).abs() / 37.0).clamp(0.0, 1.5);
-        let diff_edu = ((a.educacion as f64 - b.educacion as f64).abs() / 4.0).clamp(0.0, 1.0);
-        let misma_ubicacion = if a.ubicacion.eq_ignore_ascii_case(&b.ubicacion) {
+        let edad_a = a.edad.clamp(18.0, 100.0);
+        let edad_b = b.edad.clamp(18.0, 100.0);
+        let edu_a = a.educacion.clamp(1, 5) as f64;
+        let edu_b = b.educacion.clamp(1, 5) as f64;
+
+        let ubi_a = normalizar_ubicacion(&a.ubicacion);
+        let ubi_b = normalizar_ubicacion(&b.ubicacion);
+
+        let diff_edad = ((edad_a - edad_b).abs() / 37.0).clamp(0.0, 1.5);
+        let diff_edu = ((edu_a - edu_b).abs() / 4.0).clamp(0.0, 1.0);
+        let misma_ubicacion = if ubi_a == ubi_b { 1.0 } else { 0.0 };
+        let dist_ubicacion = (valor_ubicacion(ubi_a) - valor_ubicacion(ubi_b)).abs();
+        let misma_carrera = if a.campo_carrera.trim().eq_ignore_ascii_case(b.campo_carrera.trim()) {
             1.0
         } else {
             0.0
         };
-        let dist_ubicacion = (valor_ubicacion(&a.ubicacion) - valor_ubicacion(&b.ubicacion)).abs();
-        let misma_carrera = if a.campo_carrera.eq_ignore_ascii_case(&b.campo_carrera) {
+        let mismo_lenguaje = if a.lenguaje_amor.trim().eq_ignore_ascii_case(b.lenguaje_amor.trim()) {
             1.0
         } else {
             0.0
         };
-        let mismo_lenguaje = if a.lenguaje_amor.eq_ignore_ascii_case(&b.lenguaje_amor) {
-            1.0
-        } else {
-            0.0
-        };
+
+        let diff_clamp = |x: f64, y: f64| (x.clamp(0.0, 1.0) - y.clamp(0.0, 1.0)).abs();
 
         vec![
             diff_edad,
@@ -84,14 +125,14 @@ impl ParejaCupid {
             dist_ubicacion,
             misma_carrera,
             mismo_lenguaje,
-            (a.ambicion_carrera - b.ambicion_carrera).abs(),
-            (a.apertura - b.apertura).abs(),
-            (a.extraversion - b.extraversion).abs(),
-            (a.amabilidad - b.amabilidad).abs(),
-            (a.responsabilidad - b.responsabilidad).abs(),
-            (a.cronotipo - b.cronotipo).abs(),
-            (a.espontaneidad - b.espontaneidad).abs(),
-            (a.expresividad_emocional - b.expresividad_emocional).abs(),
+            diff_clamp(a.ambicion_carrera, b.ambicion_carrera),
+            diff_clamp(a.apertura, b.apertura),
+            diff_clamp(a.extraversion, b.extraversion),
+            diff_clamp(a.amabilidad, b.amabilidad),
+            diff_clamp(a.responsabilidad, b.responsabilidad),
+            diff_clamp(a.cronotipo, b.cronotipo),
+            diff_clamp(a.espontaneidad, b.espontaneidad),
+            diff_clamp(a.expresividad_emocional, b.expresividad_emocional),
         ]
     }
 }
@@ -256,14 +297,14 @@ impl RedGrafoNeuronal {
             }
         }
 
-        // Lectura final con Sigmoide
+        // Lectura final con Sigmoide (el sesgo b_out NO se encoge con inv_sqrt_n)
         let inv_sqrt_n = 1.0 / (n as f64).sqrt();
         let h_final = &estados[self.pasos_propagacion];
-        let mut z_out = self.b_out;
+        let mut suma_out = 0.0;
         for u in 0..n {
-            z_out += self.w_out[u] * h_final[u];
+            suma_out += self.w_out[u] * h_final[u];
         }
-        z_out *= inv_sqrt_n;
+        let z_out = self.b_out + suma_out * inv_sqrt_n;
 
         1.0 / (1.0 + (-z_out.clamp(-30.0, 30.0)).exp())
     }
@@ -275,6 +316,9 @@ impl RedGrafoNeuronal {
     }
 
     /// Paso completo forward + backpropagation a través de la topología del grafo (BCE + Sigmoide).
+    /// Acumula los gradientes de pesos compartidos (`w_aristas` y `peso_inherente`) durante todos
+    /// los pasos `k = K..=1` antes de actualizarlos, evitando corrupción de BPTT.
+    #[allow(clippy::too_many_arguments)]
     fn entrenar_muestra(
         &mut self,
         x: &[f64; NUM_CARACTERISTICAS],
@@ -283,6 +327,8 @@ impl RedGrafoNeuronal {
         estados: &mut [Vec<f64>],
         grad_curr: &mut Vec<f64>,
         grad_prev: &mut Vec<f64>,
+        grad_peso_inh: &mut [f64],
+        grad_w_aristas: &mut [f64],
     ) {
         let n = self.num_neuronas;
         let inv_sqrt_n = 1.0 / (n as f64).sqrt();
@@ -301,7 +347,10 @@ impl RedGrafoNeuronal {
             self.b_out = (self.b_out + lr * delta_out).clamp(-10.0, 10.0);
         }
 
-        // 2. Retropropagación a través de las rondas topológicas k = K..=1 por las aristas del grafo
+        // 2. Retropropagación a través de las rondas topológicas k = K..=1 sin mutar pesos compartidos
+        grad_peso_inh.fill(0.0);
+        grad_w_aristas.fill(0.0);
+
         for k in (1..=self.pasos_propagacion).rev() {
             grad_prev.fill(0.0);
             let b_off = (k - 1) * n;
@@ -315,7 +364,7 @@ impl RedGrafoNeuronal {
                 // Gradiente por memoria propia (peso inherente)
                 let p_inh = self.peso_inherente[u];
                 grad_prev[u] += d_u * p_inh;
-                self.peso_inherente[u] = (p_inh + lr * d_u * h_prev[u]).clamp(-3.0, 3.0);
+                grad_peso_inh[u] += d_u * h_prev[u];
 
                 // Gradiente a través de cada arista vecina del grafo
                 let ng = self.norm_grado[u];
@@ -324,11 +373,21 @@ impl RedGrafoNeuronal {
                     let p = self.src_idx[e];
                     let w = self.w_aristas[e];
                     grad_prev[p] += d_ng * w;
-                    self.w_aristas[e] = (w + lr * d_ng * h_prev[p]).clamp(-5.0, 5.0);
+                    grad_w_aristas[e] += d_ng * h_prev[p];
                 }
             }
 
             std::mem::swap(grad_curr, grad_prev);
+        }
+
+        // Aplicamos actualizaciones acumuladas de los pesos compartidos tras completar BPTT
+        for u in 0..n {
+            self.peso_inherente[u] =
+                (self.peso_inherente[u] + lr * grad_peso_inh[u].clamp(-5.0, 5.0)).clamp(-3.0, 3.0);
+        }
+        for e in 0..self.w_aristas.len() {
+            self.w_aristas[e] =
+                (self.w_aristas[e] + lr * grad_w_aristas[e].clamp(-5.0, 5.0)).clamp(-5.0, 5.0);
         }
 
         // 3. Retropropagación en la proyección de entrada (k = 0)
@@ -475,14 +534,30 @@ impl PredictorRelacionCupid {
         })
     }
 
+    /// Busca una red neuronal entrenada por su archivo `.g6` e índice dentro del archivo.
+    pub fn buscar_candidato(&self, archivo: &str, indice: usize) -> Option<&EvaluacionGrafoCupid> {
+        self.candidatos
+            .iter()
+            .find(|c| c.origen_archivo == archivo && c.indice_en_archivo == indice)
+    }
+
     /// Evalúa una pareja usando la **red neuronal del grafo ganador** y calcula el impacto
     /// real (en puntos porcentuales) de cada característica mediante análisis de sensibilidad.
     pub fn evaluar_relacion(&self, pareja: &ParejaCupid) -> DiagnosticoRelacion {
+        self.evaluar_relacion_con(&self.ganador, pareja)
+    }
+
+    /// Evalúa una pareja usando una **red neuronal topológica específica** elegida por el usuario.
+    pub fn evaluar_relacion_con(
+        &self,
+        candidato: &EvaluacionGrafoCupid,
+        pareja: &ParejaCupid,
+    ) -> DiagnosticoRelacion {
         let vec_x = pareja.a_vector_caracteristicas();
         let mut x = [0.0f64; NUM_CARACTERISTICAS];
         x.copy_from_slice(&vec_x);
 
-        let probabilidad = self.ganador.red.predecir_probabilidad(&x);
+        let probabilidad = candidato.red.predecir_probabilidad(&x);
         let va_por_buen_camino = probabilidad >= 0.50;
 
         let veredicto = if probabilidad >= 0.75 {
@@ -495,54 +570,50 @@ impl PredictorRelacionCupid {
             "SEÑALES DE ALERTA (Baja afinidad en factores clave)".to_string()
         };
 
-        // Impacto real por perturbación: cuánto suma o resta cada rasgo frente a un valor neutro
+        // Medias empíricas del dataset Cupid para medir el impacto real de cada rasgo frente al promedio
         let neutros: [f64; NUM_CARACTERISTICAS] = [
-            0.30, // diff_edad media
-            0.25, // diff_edu media
-            0.00, // misma_ubicacion (neutro = no coincidir)
+            0.34, // diff_edad media (~12.6 años / 37)
+            0.31, // diff_edu media (~1.23 / 4)
+            0.40, // misma_ubicacion (40% coincide)
             0.35, // dist_ubicacion media
-            0.00, // misma_carrera
-            0.00, // mismo_lenguaje_amor
-            0.35, // diff_ambicion
-            0.35, // diff_apertura
-            0.35, // diff_extraversion
-            0.35, // diff_amabilidad
-            0.35, // diff_responsabilidad
-            0.35, // diff_cronotipo
-            0.35, // diff_espontaneidad
-            0.35, // diff_expresividad
+            0.10, // misma_carrera (10% coincide)
+            0.20, // mismo_lenguaje_amor (20% coincide)
+            0.20, // diff_ambicion media
+            0.25, // diff_apertura media
+            0.25, // diff_extraversion media
+            0.25, // diff_amabilidad media
+            0.25, // diff_responsabilidad media
+            0.25, // diff_cronotipo media
+            0.25, // diff_espontaneidad media
+            0.25, // diff_expresividad media
         ];
 
-        let mut impactos: Vec<(String, f64)> = Vec::with_capacity(NUM_CARACTERISTICAS);
+        let mut impactos_favor: Vec<(String, f64)> = Vec::new();
+        let mut impactos_friccion: Vec<(String, f64)> = Vec::new();
         for f in 0..NUM_CARACTERISTICAS {
             let mut x_neutro = x;
             x_neutro[f] = neutros[f];
-            let prob_neutro = self.ganador.red.predecir_probabilidad(&x_neutro);
+            let prob_neutro = candidato.red.predecir_probabilidad(&x_neutro);
             let delta_pct = (probabilidad - prob_neutro) * 100.0;
-            impactos.push((NOMBRES_CARACTERISTICAS[f].to_string(), delta_pct));
+            if delta_pct > 0.05 {
+                impactos_favor.push((NOMBRES_FACTORES_FAVOR[f].to_string(), delta_pct));
+            } else if delta_pct < -0.05 {
+                impactos_friccion.push((NOMBRES_FACTORES_FRICCION[f].to_string(), delta_pct));
+            }
         }
 
-        let mut factores_a_favor: Vec<(String, f64)> = impactos
-            .iter()
-            .filter(|(_, d)| *d > 0.05)
-            .cloned()
-            .collect();
-        factores_a_favor.sort_by(|a, b| b.1.total_cmp(&a.1));
-        factores_a_favor.truncate(3);
+        impactos_favor.sort_by(|a, b| b.1.total_cmp(&a.1));
+        impactos_favor.truncate(3);
 
-        impactos.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let factores_a_mejorar: Vec<(String, f64)> = impactos
-            .into_iter()
-            .filter(|(_, d)| *d < -0.05)
-            .take(3)
-            .collect();
+        impactos_friccion.sort_by(|a, b| a.1.total_cmp(&b.1));
+        impactos_friccion.truncate(3);
 
         DiagnosticoRelacion {
             probabilidad_buen_camino: probabilidad,
             va_por_buen_camino,
             veredicto,
-            factores_a_favor,
-            factores_a_mejorar,
+            factores_a_favor: impactos_favor,
+            factores_a_mejorar: impactos_friccion,
         }
     }
 
@@ -592,30 +663,132 @@ impl PredictorRelacionCupid {
 
     /// Imprime el diagnóstico completo de una pareja evaluada con el grafo ganador.
     pub fn mostrar_diagnostico(&self, etiqueta: &str, pareja: &ParejaCupid) {
-        let diag = self.evaluar_relacion(pareja);
-        println!("\n--- Diagnóstico de relación: {} ---", etiqueta);
+        self.mostrar_diagnostico_con(etiqueta, &self.ganador, None, pareja);
+    }
+
+    /// Imprime el diagnóstico completo de una pareja evaluada con la topología elegida.
+    pub fn mostrar_diagnostico_con(
+        &self,
+        etiqueta: &str,
+        candidato: &EvaluacionGrafoCupid,
+        perfil_stats: Option<&PerfilTopologia>,
+        pareja: &ParejaCupid,
+    ) {
+        let diag = self.evaluar_relacion_con(candidato, pareja);
+        let pct = diag.probabilidad_buen_camino * 100.0;
+
+        println!("\n╔════════════════════════════════════════════════════════════════════════════════╗");
+        println!("║  DIAGNÓSTICO DE RELACIÓN: {:<53}║", truncar_simple(etiqueta, 53));
+        println!("╚════════════════════════════════════════════════════════════════════════════════╝");
+        if let Some(p) = perfil_stats {
+            println!(
+                "  Red neuronal usada : {} #{} ({} | V={}, E={})",
+                candidato.origen_archivo,
+                candidato.indice_en_archivo,
+                p.tipo_topologia,
+                candidato.red.num_neuronas,
+                candidato.red.num_aristas_no_dirigidas
+            );
+            println!(
+                "  Métricas de la red : Global {:.1}/100 | Cupid Acc {:.2}% | Mem {:.2} | XOR {:.1}% | Rob {:.1}%",
+                p.puntaje_global,
+                candidato.exactitud_val * 100.0,
+                p.capacidad_memoria,
+                p.exactitud_xor_temporal * 100.0,
+                p.robustez_fallo * 100.0
+            );
+        } else {
+            println!(
+                "  Red neuronal usada : {} #{} (V={}, E={} | Cupid Acc {:.2}%)",
+                candidato.origen_archivo,
+                candidato.indice_en_archivo,
+                candidato.red.num_neuronas,
+                candidato.red.num_aristas_no_dirigidas,
+                candidato.exactitud_val * 100.0
+            );
+        }
+
         println!(
-            "Probabilidad de ir por buen camino: {:.2}%",
-            diag.probabilidad_buen_camino * 100.0
+            "\n  Compatibilidad     : {} {:>6.2}%",
+            barra_compatibilidad(diag.probabilidad_buen_camino),
+            pct
         );
         println!(
-            "¿Va por buen camino?: {} -> {}",
+            "  ¿Va por buen camino?: {} -> {}",
             if diag.va_por_buen_camino { "SÍ" } else { "NO" },
             diag.veredicto
         );
 
         if !diag.factores_a_favor.is_empty() {
-            println!("  Puntos fuertes detectados (efecto en probabilidad):");
+            println!("\n  Puntos fuertes detectados (efecto en probabilidad):");
             for (nombre, impacto) in &diag.factores_a_favor {
                 println!("    + {} ({:+.2}%)", nombre, impacto);
             }
         }
         if !diag.factores_a_mejorar.is_empty() {
-            println!("  Puntos de fricción / a cuidar (efecto en probabilidad):");
+            println!("\n  Puntos de fricción / a cuidar (efecto en probabilidad):");
             for (nombre, impacto) in &diag.factores_a_mejorar {
                 println!("    - {} ({:+.2}%)", nombre, impacto);
             }
         }
+    }
+
+    /// Evalúa la misma pareja en varias de las mejores topologías de `Estadisticas` y muestra el consenso.
+    pub fn mostrar_comparativa_top(
+        &self,
+        etiqueta: &str,
+        pareja: &ParejaCupid,
+        seleccion: &[(&EvaluacionGrafoCupid, &PerfilTopologia)],
+    ) {
+        if seleccion.is_empty() {
+            return;
+        }
+        println!("\n╔════════════════════════════════════════════════════════════════════════════════════════╗");
+        println!(
+            "║  COMPARATIVA DE CONSENSO ({} MEJORES REDES DE ESTADÍSTICAS): {:<27}║",
+            seleccion.len(),
+            truncar_simple(etiqueta, 27)
+        );
+        println!("╚════════════════════════════════════════════════════════════════════════════════════════╝");
+
+        let mut suma_prob = 0.0;
+        let mut votos_si = 0usize;
+
+        for (i, &(cand, perfil)) in seleccion.iter().enumerate() {
+            let diag = self.evaluar_relacion_con(cand, pareja);
+            suma_prob += diag.probabilidad_buen_camino;
+            if diag.va_por_buen_camino {
+                votos_si += 1;
+            }
+            println!(
+                "  {}. {:<22} #{:<4} [Glob {:>5.1} | Acc {:>5.2}%] -> {} {:>6.2}% ({})",
+                i + 1,
+                truncar_simple(&cand.origen_archivo, 22),
+                cand.indice_en_archivo,
+                perfil.puntaje_global,
+                cand.exactitud_val * 100.0,
+                barra_compatibilidad(diag.probabilidad_buen_camino),
+                diag.probabilidad_buen_camino * 100.0,
+                if diag.va_por_buen_camino { "SÍ" } else { "NO" }
+            );
+        }
+
+        let promedio = suma_prob / seleccion.len() as f64;
+        println!(
+            "\n  Consenso promedio  : {} {:>6.2}% ({}/{} redes predicen BUEN CAMINO)",
+            barra_compatibilidad(promedio),
+            promedio * 100.0,
+            votos_si,
+            seleccion.len()
+        );
+        // Mostramos el desglose detallado de factores usando la red #1 de Estadísticas
+        let (top_cand, top_perfil) = seleccion[0];
+        self.mostrar_diagnostico_con(
+            &format!("{} (detalle #1 Estadísticas)", etiqueta),
+            top_cand,
+            Some(top_perfil),
+            pareja,
+        );
     }
 }
 
@@ -634,6 +807,8 @@ fn entrenar_y_evaluar_grafo(
     let mut estados = vec![vec![0.0; n]; red.pasos_propagacion + 1];
     let mut grad_curr = vec![0.0; n];
     let mut grad_prev = vec![0.0; n];
+    let mut grad_peso_inh = vec![0.0; n];
+    let mut grad_w_aristas = vec![0.0; red.w_aristas.len()];
 
     // Escalado suave de tasa de aprendizaje según tamaño del grafo para estabilidad
     let lr_base = 0.015 / ((n as f64 / 12.0).max(1.0)).sqrt();
@@ -648,6 +823,8 @@ fn entrenar_y_evaluar_grafo(
                 &mut estados,
                 &mut grad_curr,
                 &mut grad_prev,
+                &mut grad_peso_inh,
+                &mut grad_w_aristas,
             );
         }
     }
@@ -811,32 +988,321 @@ pub fn cargar_dataset_cupid<P: AsRef<Path>>(ruta: P) -> Result<Vec<MuestraCupid>
     Ok(muestras)
 }
 
-/// Permite al usuario ingresar los datos de su propia relación desde consola al final del experimento.
+/// Rango de edades seleccionables mediante opciones numéricas 1..=6.
+const OPCIONES_EDAD: [(&str, f64); 6] = [
+    ("18 - 22 años", 20.0),
+    ("23 - 27 años", 25.0),
+    ("28 - 34 años", 31.0),
+    ("35 - 42 años", 38.5),
+    ("43 - 50 años", 46.5),
+    ("51 - 55+ años", 53.0),
+];
+
+/// Niveles educativos seleccionables mediante opciones numéricas 1..=5.
+const OPCIONES_EDUCACION: [(&str, u8); 5] = [
+    ("Secundaria / Bachillerato", 1),
+    ("Técnico / Universitario en curso", 2),
+    ("Licenciatura / Grado universitario", 3),
+    ("Maestría / Posgrado", 4),
+    ("Doctorado", 5),
+];
+
+/// Ubicaciones seleccionables mediante opciones numéricas 1..=3.
+const OPCIONES_UBICACION: [(&str, &str); 3] = [
+    ("Urbana (ciudad)", "Urban"),
+    ("Suburbana (zona residencial / periferia)", "Suburban"),
+    ("Rural (campo / pueblo)", "Rural"),
+];
+
+/// Campos profesionales del dataset Cupid seleccionables mediante opciones 1..=10.
+const OPCIONES_CARRERA: [(&str, &str); 10] = [
+    ("Tecnología / Software", "Tech"),
+    ("Ingeniería", "Engineering"),
+    ("Ciencias", "Science"),
+    ("Finanzas / Economía", "Finance"),
+    ("Derecho / Leyes", "Law"),
+    ("Salud / Medicina", "Healthcare"),
+    ("Educación / Docencia", "Education"),
+    ("Marketing / Publicidad", "Marketing"),
+    ("Artes Creativas / Diseño", "Creative Arts"),
+    ("Emprendimiento / Negocios", "Entrepreneurship"),
+];
+
+/// Lenguajes del amor del dataset Cupid seleccionables mediante opciones 1..=5.
+const OPCIONES_LENGUAJE_AMOR: [(&str, &str); 5] = [
+    ("Tiempo de calidad", "Quality Time"),
+    ("Palabras de afirmación", "Words of Affirmation"),
+    ("Contacto físico", "Physical Touch"),
+    ("Actos de servicio", "Acts of Service"),
+    ("Recibir regalos / Detalles", "Receiving Gifts"),
+];
+
+/// Escala Likert de 5 niveles (1..=5) mapeada al dominio `[0.0, 1.0]` del modelo.
+const VALORES_ESCALA_5: [f64; 5] = [0.10, 0.30, 0.50, 0.70, 0.90];
+
+enum ModoEvaluacion<'a> {
+    UnaNeurona(&'a EvaluacionGrafoCupid, &'a PerfilTopologia),
+    ConsensoTop5,
+}
+
+/// Interfaz interactiva de consola para:
+/// 1. Elegir qué red neuronal/topología (de las mejor evaluadas en `Estadisticas`) deseas usar.
+/// 2. Responder el cuestionario completo seleccionando únicamente opciones numéricas `1, 2, 3, 4...`.
+/// 3. Probar la misma pareja en otras topologías o comparar el consenso del Top 5 sin repetir preguntas.
+///
+/// Devuelve `true` si hubo sesión interactiva y `false` si la entrada estándar estaba cerrada (EOF).
+pub fn ejecutar_interfaz_relacion(
+    predictor: &PredictorRelacionCupid,
+    stats: &Estadisticas,
+) -> bool {
+    // Construimos la lista ordenada según el ranking de Estadísticas (mejores primero)
+    let mut disponibles: Vec<(&EvaluacionGrafoCupid, &PerfilTopologia)> = Vec::new();
+    for perfil in &stats.perfiles {
+        if let Some(cand) = predictor.buscar_candidato(&perfil.origen_archivo, perfil.indice_en_archivo)
+        {
+            disponibles.push((cand, perfil));
+        }
+    }
+
+    if disponibles.is_empty() {
+        eprintln!("No hay topologías entrenadas disponibles para la interfaz interactiva.");
+        return false;
+    }
+
+    let mut pareja_actual: Option<ParejaCupid> = None;
+    let mut interaccion_iniciada = false;
+
+    loop {
+        println!("\n╔════════════════════════════════════════════════════════════════════════════════════════╗");
+        println!("║           INTERFAZ DE EVALUACIÓN DE RELACIÓN — REDES NEURONALES DE GRAFOS              ║");
+        println!("╚════════════════════════════════════════════════════════════════════════════════════════╝");
+        println!("  1) Elegir una neurona/topología (mejor evaluada en Estadísticas) y evaluar TU relación");
+        println!("  2) Evaluar TU relación comparando el Top 5 de Estadísticas (consenso)");
+        println!("  3) Ver ejemplos de demostración (alta afinidad vs alta fricción)");
+        println!("  0) Salir");
+
+        let opcion_menu = match leer_opcion_menu("Selecciona una opción", 0, 3) {
+            Some(op) => {
+                interaccion_iniciada = true;
+                op
+            }
+            None => return interaccion_iniciada,
+        };
+
+        match opcion_menu {
+            0 => {
+                println!("\nSaliendo de la interfaz de evaluación. ¡Hasta pronto!");
+                return true;
+            }
+            3 => {
+                mostrar_ejemplos_demostracion(predictor, Some(&disponibles[0]));
+                continue;
+            }
+            1 | 2 => {
+                let mut modo = if opcion_menu == 2 {
+                    ModoEvaluacion::ConsensoTop5
+                } else {
+                    match seleccionar_neurona_estadisticas(&disponibles, stats) {
+                        Some(m) => m,
+                        None => continue,
+                    }
+                };
+
+                // Si ya existe una pareja capturada, preguntamos si reutilizarla o llenar cuestionario nuevo
+                let pareja = if pareja_actual.is_some() {
+                    println!("\n¿Qué datos de pareja deseas evaluar?");
+                    println!("  1) Usar los datos de pareja que ya ingresaste");
+                    println!("  2) Llenar un cuestionario nuevo (1, 2, 3, 4...)");
+                    println!("  0) Volver al menú principal");
+                    match leer_opcion_menu("Selecciona una opción", 0, 2) {
+                        Some(1) => pareja_actual.clone().unwrap(),
+                        Some(2) => match leer_pareja_cuestionario_numerico() {
+                            Some(p) => {
+                                pareja_actual = Some(p.clone());
+                                p
+                            }
+                            None => return true,
+                        },
+                        Some(0) => continue,
+                        _ => return true,
+                    }
+                } else {
+                    match leer_pareja_cuestionario_numerico() {
+                        Some(p) => {
+                            pareja_actual = Some(p.clone());
+                            p
+                        }
+                        None => return true,
+                    }
+                };
+
+                // Ciclo de resultados y re-evaluación rápida con otras neuronas
+                let mut pareja_en_uso = pareja;
+                loop {
+                    match modo {
+                        ModoEvaluacion::UnaNeurona(cand, perfil) => {
+                            predictor.mostrar_diagnostico_con(
+                                "TU RELACIÓN",
+                                cand,
+                                Some(perfil),
+                                &pareja_en_uso,
+                            );
+                        }
+                        ModoEvaluacion::ConsensoTop5 => {
+                            let lim = disponibles.len().min(5);
+                            predictor.mostrar_comparativa_top(
+                                "TU RELACIÓN",
+                                &pareja_en_uso,
+                                &disponibles[..lim],
+                            );
+                        }
+                    }
+
+                    println!("\n--- ¿Qué deseas hacer ahora? ---");
+                    println!("  1) Evaluar esta MISMA pareja con OTRA neurona de Estadísticas");
+                    println!("  2) Comparar esta MISMA pareja en el Top 5 de Estadísticas (consenso)");
+                    println!("  3) Llenar un NUEVO cuestionario con la misma selección de neurona");
+                    println!("  4) Volver al menú principal");
+                    println!("  0) Salir");
+
+                    match leer_opcion_menu("Selecciona una opción", 0, 4) {
+                        Some(1) => {
+                            if let Some(nuevo_modo) =
+                                seleccionar_neurona_estadisticas(&disponibles, stats)
+                            {
+                                modo = nuevo_modo;
+                            }
+                        }
+                        Some(2) => {
+                            modo = ModoEvaluacion::ConsensoTop5;
+                        }
+                        Some(3) => match leer_pareja_cuestionario_numerico() {
+                            Some(nueva) => {
+                                pareja_actual = Some(nueva.clone());
+                                pareja_en_uso = nueva;
+                            }
+                            None => return true,
+                        },
+                        Some(4) => break,
+                        Some(0) | None => {
+                            println!("\nSaliendo de la interfaz de evaluación. ¡Hasta pronto!");
+                            return true;
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Muestra el ranking de mejores neuronas/topologías de `Estadisticas` y permite elegir por número `1, 2, 3, 4...`.
+fn seleccionar_neurona_estadisticas<'a>(
+    disponibles: &[(&'a EvaluacionGrafoCupid, &'a PerfilTopologia)],
+    stats: &Estadisticas,
+) -> Option<ModoEvaluacion<'a>> {
+    let mut mostrar_todas = disponibles.len() <= 10;
+
+    loop {
+        let cantidad = if mostrar_todas {
+            disponibles.len()
+        } else {
+            disponibles.len().min(10)
+        };
+
+        println!("\n╔══════════════════════════════════════════════════════════════════════════════════════════════╗");
+        println!(
+            "║  ELIGE QUÉ NEURONA / TOPOLOGÍA USAR (Top {} mejor evaluadas en Estadísticas)                 ║",
+            cantidad
+        );
+        println!("╚══════════════════════════════════════════════════════════════════════════════════════════════╝");
+
+        for (i, &(cand, perfil)) in disponibles.iter().take(cantidad).enumerate() {
+            let insignias = stats.insignias_topologia(&perfil.origen_archivo, perfil.indice_en_archivo);
+            let texto_insignias = if insignias.is_empty() {
+                perfil.mejor_provecho.clone()
+            } else {
+                insignias.join(" · ")
+            };
+            println!(
+                "  {:>2}) {:<22} #{:<4} | Glob:{:>5.1} | Cupid:{:>5.2}% | Mem:{:>4.2} | XOR:{:>4.0}% | V={:<3} E={:<4} | {}",
+                i + 1,
+                truncar_simple(&perfil.origen_archivo, 22),
+                perfil.indice_en_archivo,
+                perfil.puntaje_global,
+                cand.exactitud_val * 100.0,
+                perfil.capacidad_memoria,
+                perfil.exactitud_xor_temporal * 100.0,
+                perfil.num_neuronas,
+                perfil.num_aristas,
+                texto_insignias
+            );
+        }
+
+        let op_consenso = cantidad + 1;
+        println!(
+            "  {:>2}) Comparar el Top {} simultáneamente (consenso de las mejores redes)",
+            op_consenso,
+            disponibles.len().min(5)
+        );
+
+        let max_op = if !mostrar_todas && disponibles.len() > cantidad {
+            let op_ver_todas = cantidad + 2;
+            println!(
+                "  {:>2}) Ver todas las {} topologías evaluadas en Estadísticas",
+                op_ver_todas,
+                disponibles.len()
+            );
+            op_ver_todas
+        } else {
+            op_consenso
+        };
+        println!("   0) Volver");
+
+        let eleccion = leer_opcion_menu("Elige el número de neurona/topología", 0, max_op)?;
+        if eleccion == 0 {
+            return None;
+        }
+        if eleccion <= cantidad {
+            let (cand, perfil) = disponibles[eleccion - 1];
+            println!(
+                "\n  ✓ Neurona seleccionada: {} #{} (Global: {:.1}/100 | Cupid Acc: {:.2}% | {})",
+                perfil.origen_archivo,
+                perfil.indice_en_archivo,
+                perfil.puntaje_global,
+                cand.exactitud_val * 100.0,
+                perfil.tipo_topologia
+            );
+            return Some(ModoEvaluacion::UnaNeurona(cand, perfil));
+        }
+        if eleccion == op_consenso {
+            return Some(ModoEvaluacion::ConsensoTop5);
+        }
+        mostrar_todas = true;
+    }
+}
+
+/// Permite al usuario ingresar los datos de su propia relación usando exclusivamente opciones `1, 2, 3, 4...`.
 pub fn leer_pareja_interactiva() -> Option<ParejaCupid> {
-    print!("\n¿Deseas evaluar TU propia relación ingresando tus datos ahora? (s/N): ");
-    let _ = io::stdout().flush();
+    println!("\n¿Deseas evaluar TU propia relación ahora?");
+    println!("  1) Sí, responder el cuestionario");
+    println!("  2) No, continuar en modo demostración");
 
-    let mut resp = String::new();
-    match io::stdin().read_line(&mut resp) {
-        Ok(0) | Err(_) => return None,
-        Ok(_) => {}
+    match leer_opcion_menu("Selecciona una opción", 1, 2)? {
+        1 => leer_pareja_cuestionario_numerico(),
+        _ => None,
     }
+}
 
-    let r = resp.trim().to_lowercase();
-    if r != "s" && r != "si" && r != "sí" {
-        return None;
-    }
+/// Cuestionario completo de pareja 100% por selección numérica (`1, 2, 3, 4...`).
+pub fn leer_pareja_cuestionario_numerico() -> Option<ParejaCupid> {
+    println!("\n================================================================================");
+    println!("  CUESTIONARIO DE RELACIÓN (responde eligiendo solo el número 1, 2, 3, 4...)");
+    println!("================================================================================");
 
-    println!("\nIngresa los datos (presiona Enter para usar el valor entre corchetes):");
-    let persona_a = leer_perfil("TU PERFIL (Persona A)", 24.0, 3, "Urban", "Tech", "Quality Time")?;
-    let persona_b = leer_perfil(
-        "PERFIL DE TU PAREJA (Persona B)",
-        24.0,
-        3,
-        "Urban",
-        "Science",
-        "Quality Time",
-    )?;
+    let persona_a = leer_perfil_numerico("TU PERFIL (Persona A)")?;
+    let persona_b = leer_perfil_numerico("PERFIL DE TU PAREJA (Persona B)")?;
 
     Some(ParejaCupid {
         persona_a,
@@ -844,34 +1310,126 @@ pub fn leer_pareja_interactiva() -> Option<ParejaCupid> {
     })
 }
 
-fn leer_perfil(
-    titulo: &str,
-    edad_def: f64,
-    edu_def: u8,
-    ubi_def: &str,
-    carrera_def: &str,
-    amor_def: &str,
-) -> Option<PerfilPersona> {
-    println!("\n=== {} ===", titulo);
-    let edad = leer_f64("Edad (18-55)", edad_def)?;
-    let educacion = leer_u8("Educación (1=Secundaria .. 5=Doctorado)", edu_def)?;
-    let ubicacion = leer_texto("Ubicación (Urban / Suburban / Rural)", ubi_def)?;
-    let campo_carrera = leer_texto(
-        "Carrera (Tech/Engineering/Science/Finance/Law/Healthcare/Education/Marketing/Creative Arts/Entrepreneurship)",
-        carrera_def,
+fn leer_perfil_numerico(titulo: &str) -> Option<PerfilPersona> {
+    println!("\n──────────────────────── {} ────────────────────────", titulo);
+
+    let idx_edad = elegir_de_lista(
+        "1/13 · Rango de edad",
+        &OPCIONES_EDAD.map(|(etq, _)| etq),
     )?;
-    let ambicion_carrera = leer_f64("Ambición profesional (0.0 - 1.0)", 0.70)?;
-    let apertura = leer_f64("Apertura a experiencias (0.0 - 1.0)", 0.70)?;
-    let extraversion = leer_f64("Extraversión (0.0 - 1.0)", 0.60)?;
-    let amabilidad = leer_f64("Amabilidad (0.0 - 1.0)", 0.75)?;
-    let responsabilidad = leer_f64("Responsabilidad (0.0 - 1.0)", 0.75)?;
-    let cronotipo = leer_f64("Cronotipo (0.0=madrugador .. 1.0=nocturno)", 0.50)?;
-    let espontaneidad = leer_f64("Espontaneidad (0.0 - 1.0)", 0.65)?;
-    let lenguaje_amor = leer_texto(
-        "Lenguaje del amor (Quality Time / Words of Affirmation / Physical Touch / Acts of Service / Receiving Gifts)",
-        amor_def,
+    let edad = OPCIONES_EDAD[idx_edad].1;
+
+    let idx_edu = elegir_de_lista(
+        "2/13 · Nivel educativo",
+        &OPCIONES_EDUCACION.map(|(etq, _)| etq),
     )?;
-    let expresividad_emocional = leer_f64("Expresividad emocional (0.0 - 1.0)", 0.75)?;
+    let educacion = OPCIONES_EDUCACION[idx_edu].1;
+
+    let idx_ubi = elegir_de_lista(
+        "3/13 · Ubicación / Entorno donde vive",
+        &OPCIONES_UBICACION.map(|(etq, _)| etq),
+    )?;
+    let ubicacion = OPCIONES_UBICACION[idx_ubi].1.to_string();
+
+    let idx_car = elegir_de_lista(
+        "4/13 · Campo profesional / Carrera",
+        &OPCIONES_CARRERA.map(|(etq, _)| etq),
+    )?;
+    let campo_carrera = OPCIONES_CARRERA[idx_car].1.to_string();
+
+    let ambicion_carrera = elegir_escala_5(
+        "5/13 · Ambición profesional",
+        [
+            "Muy baja (prioriza tranquilidad sobre carrera)",
+            "Baja",
+            "Moderada / Equilibrada",
+            "Alta",
+            "Muy alta (muy enfocado/a en metas profesionales)",
+        ],
+    )?;
+
+    let apertura = elegir_escala_5(
+        "6/13 · Apertura a nuevas experiencias",
+        [
+            "Muy tradicional / Rutinario/a",
+            "Algo reservado/a con lo nuevo",
+            "Equilibrado/a",
+            "Curioso/a y abierto/a",
+            "Muy aventurero/a y creativo/a",
+        ],
+    )?;
+
+    let extraversion = elegir_escala_5(
+        "7/13 · Nivel de extraversión",
+        [
+            "Muy introvertido/a",
+            "Más introvertido/a",
+            "Ambivertido/a (intermedio)",
+            "Sociable / Extrovertido/a",
+            "Muy extrovertido/a",
+        ],
+    )?;
+
+    let amabilidad = elegir_escala_5(
+        "8/13 · Amabilidad y empatía",
+        [
+            "Muy directo/a o competitivo/a",
+            "Algo reservado/a en el trato",
+            "Equilibrado/a",
+            "Amable y cooperativo/a",
+            "Muy empático/a y cálido/a",
+        ],
+    )?;
+
+    let responsabilidad = elegir_escala_5(
+        "9/13 · Responsabilidad y organización",
+        [
+            "Muy relajado/a / Improvisado/a",
+            "Flexible con planes",
+            "Equilibrado/a",
+            "Organizado/a y cumplidor/a",
+            "Muy disciplinado/a y metódico/a",
+        ],
+    )?;
+
+    let cronotipo = elegir_escala_5(
+        "10/13 · Cronotipo (horario de mayor energía)",
+        [
+            "Muy madrugador/a (se levanta temprano)",
+            "Prefiere las mañanas",
+            "Intermedio",
+            "Prefiere las tardes / noches",
+            "Muy nocturno/a (búho)",
+        ],
+    )?;
+
+    let espontaneidad = elegir_escala_5(
+        "11/13 · Espontaneidad",
+        [
+            "Prefiere todo muy planificado",
+            "Prefiere planificar con anticipación",
+            "Equilibrado entre plan e improvisación",
+            "Espontáneo/a",
+            "Muy espontáneo/a e impulsivo/a",
+        ],
+    )?;
+
+    let idx_amor = elegir_de_lista(
+        "12/13 · Lenguaje del amor principal",
+        &OPCIONES_LENGUAJE_AMOR.map(|(etq, _)| etq),
+    )?;
+    let lenguaje_amor = OPCIONES_LENGUAJE_AMOR[idx_amor].1.to_string();
+
+    let expresividad_emocional = elegir_escala_5(
+        "13/13 · Expresividad emocional",
+        [
+            "Muy reservado/a con sus emociones",
+            "Poco expresivo/a",
+            "Moderadamente expresivo/a",
+            "Expresivo/a y abierto/a",
+            "Muy expresivo/a emocionalmente",
+        ],
+    )?;
 
     Some(PerfilPersona {
         edad,
@@ -890,38 +1448,167 @@ fn leer_perfil(
     })
 }
 
-fn leer_texto(prompt: &str, defecto: &str) -> Option<String> {
-    print!("  {} [{}]: ", prompt, defecto);
-    let _ = io::stdout().flush();
-    let mut s = String::new();
-    if io::stdin().read_line(&mut s).ok()? == 0 {
-        return None;
+fn elegir_de_lista(titulo: &str, opciones: &[&str]) -> Option<usize> {
+    println!("\n  [{}]", titulo);
+    for (i, etiqueta) in opciones.iter().enumerate() {
+        println!("    {}) {}", i + 1, etiqueta);
     }
-    let t = s.trim();
-    Some(if t.is_empty() {
-        defecto.to_string()
+    let elegida = leer_opcion_menu("  Elige una opción", 1, opciones.len())?;
+    Some(elegida - 1)
+}
+
+fn elegir_escala_5(titulo: &str, etiquetas: [&str; 5]) -> Option<f64> {
+    let idx = elegir_de_lista(titulo, &etiquetas)?;
+    Some(VALORES_ESCALA_5[idx])
+}
+
+/// Lee un número entero en el rango `[min, max]` reintentando ante entradas inválidas.
+/// Devuelve `None` únicamente si `stdin` llega a EOF (ejecución no interactiva).
+fn leer_opcion_menu(prompt: &str, min: usize, max: usize) -> Option<usize> {
+    loop {
+        print!("{} [{}-{}]: ", prompt, min, max);
+        let _ = io::stdout().flush();
+
+        let mut linea = String::new();
+        match io::stdin().read_line(&mut linea) {
+            Ok(0) | Err(_) => return None,
+            Ok(_) => {}
+        }
+
+        let trimmed = linea.trim();
+        if let Ok(num) = trimmed.parse::<usize>()
+            && (min..=max).contains(&num)
+        {
+            return Some(num);
+        }
+
+        println!(
+            "  ⚠ Opción inválida ('{}'). Por favor ingresa un número entre {} y {}.",
+            trimmed, min, max
+        );
+    }
+}
+
+/// Muestra dos parejas de demostración (alta afinidad vs alta fricción) usando la mejor red.
+pub fn mostrar_ejemplos_demostracion(
+    predictor: &PredictorRelacionCupid,
+    top_estadisticas: Option<&(&EvaluacionGrafoCupid, &PerfilTopologia)>,
+) {
+    let ejemplo_buen_camino = ParejaCupid {
+        persona_a: PerfilPersona {
+            edad: 25.0,
+            educacion: 3,
+            ubicacion: "Urban".to_string(),
+            campo_carrera: "Tech".to_string(),
+            ambicion_carrera: 0.72,
+            apertura: 0.70,
+            extraversion: 0.65,
+            amabilidad: 0.80,
+            responsabilidad: 0.78,
+            cronotipo: 0.45,
+            espontaneidad: 0.68,
+            lenguaje_amor: "Quality Time".to_string(),
+            expresividad_emocional: 0.76,
+        },
+        persona_b: PerfilPersona {
+            edad: 26.0,
+            educacion: 3,
+            ubicacion: "Urban".to_string(),
+            campo_carrera: "Tech".to_string(),
+            ambicion_carrera: 0.70,
+            apertura: 0.68,
+            extraversion: 0.60,
+            amabilidad: 0.82,
+            responsabilidad: 0.75,
+            cronotipo: 0.50,
+            espontaneidad: 0.64,
+            lenguaje_amor: "Quality Time".to_string(),
+            expresividad_emocional: 0.74,
+        },
+    };
+
+    let ejemplo_riesgo = ParejaCupid {
+        persona_a: PerfilPersona {
+            edad: 22.0,
+            educacion: 1,
+            ubicacion: "Rural".to_string(),
+            campo_carrera: "Creative Arts".to_string(),
+            ambicion_carrera: 0.15,
+            apertura: 0.25,
+            extraversion: 0.90,
+            amabilidad: 0.25,
+            responsabilidad: 0.20,
+            cronotipo: 0.90,
+            espontaneidad: 0.92,
+            lenguaje_amor: "Physical Touch".to_string(),
+            expresividad_emocional: 0.90,
+        },
+        persona_b: PerfilPersona {
+            edad: 46.0,
+            educacion: 5,
+            ubicacion: "Urban".to_string(),
+            campo_carrera: "Law".to_string(),
+            ambicion_carrera: 0.92,
+            apertura: 0.85,
+            extraversion: 0.15,
+            amabilidad: 0.85,
+            responsabilidad: 0.92,
+            cronotipo: 0.10,
+            espontaneidad: 0.15,
+            lenguaje_amor: "Receiving Gifts".to_string(),
+            expresividad_emocional: 0.18,
+        },
+    };
+
+    if let Some(&(cand, perfil)) = top_estadisticas {
+        predictor.mostrar_diagnostico_con(
+            "Ejemplo A (alta afinidad)",
+            cand,
+            Some(perfil),
+            &ejemplo_buen_camino,
+        );
+        predictor.mostrar_diagnostico_con(
+            "Ejemplo B (alta fricción)",
+            cand,
+            Some(perfil),
+            &ejemplo_riesgo,
+        );
     } else {
-        t.to_string()
-    })
+        predictor.mostrar_diagnostico("Ejemplo A (alta afinidad)", &ejemplo_buen_camino);
+        predictor.mostrar_diagnostico("Ejemplo B (alta fricción)", &ejemplo_riesgo);
+    }
 }
 
-fn leer_f64(prompt: &str, defecto: f64) -> Option<f64> {
-    let t = leer_texto(prompt, &format!("{:.2}", defecto))?;
-    Some(t.parse::<f64>().unwrap_or(defecto))
-}
-
-fn leer_u8(prompt: &str, defecto: u8) -> Option<u8> {
-    let t = leer_texto(prompt, &defecto.to_string())?;
-    Some(t.parse::<u8>().unwrap_or(defecto))
+fn normalizar_ubicacion(ubicacion: &str) -> &'static str {
+    let t = ubicacion.trim().to_ascii_lowercase();
+    if t.starts_with("rural") {
+        "rural"
+    } else if t.starts_with("suburb") {
+        "suburban"
+    } else {
+        "urban"
+    }
 }
 
 fn valor_ubicacion(ubicacion: &str) -> f64 {
-    if ubicacion.eq_ignore_ascii_case("rural") {
-        0.0
-    } else if ubicacion.eq_ignore_ascii_case("suburban") {
-        0.5
+    match normalizar_ubicacion(ubicacion) {
+        "rural" => 0.0,
+        "suburban" => 0.5,
+        _ => 1.0,
+    }
+}
+
+fn barra_compatibilidad(fraccion: f64) -> String {
+    let llenos = (fraccion.clamp(0.0, 1.0) * 20.0).round() as usize;
+    format!("[{}{}]", "█".repeat(llenos), "░".repeat(20 - llenos))
+}
+
+fn truncar_simple(texto: &str, max_chars: usize) -> String {
+    if texto.chars().count() > max_chars && max_chars >= 2 {
+        let pref: String = texto.chars().take(max_chars - 2).collect();
+        format!("{}..", pref)
     } else {
-        1.0
+        texto.to_string()
     }
 }
 
@@ -1041,5 +1728,54 @@ mod tests {
         assert!(diag_afin.va_por_buen_camino);
         assert!(!diag_opuesta.va_por_buen_camino);
         assert!(diag_afin.probabilidad_buen_camino > diag_opuesta.probabilidad_buen_camino + 0.4);
+
+        // Evaluar explícitamente con cualquier candidato elegido (no solo el ganador)
+        let otro = predictor
+            .buscar_candidato("CicloC5.g6", 1)
+            .expect("Debe encontrar CicloC5.g6 #1");
+        let diag_otro = predictor.evaluar_relacion_con(otro, &pareja_afin);
+        assert!(diag_otro.va_por_buen_camino);
+    }
+
+    #[test]
+    fn normalizacion_ubicacion_y_rangos_pareja() {
+        let pareja = ParejaCupid {
+            persona_a: PerfilPersona {
+                edad: 25.0,
+                educacion: 3,
+                ubicacion: "Urbana".to_string(),
+                campo_carrera: "Tech".to_string(),
+                ambicion_carrera: 1.5, // fuera de rango -> debe acotarse a 1.0
+                apertura: 0.5,
+                extraversion: 0.5,
+                amabilidad: 0.5,
+                responsabilidad: 0.5,
+                cronotipo: 0.5,
+                espontaneidad: 0.5,
+                lenguaje_amor: "Quality Time".to_string(),
+                expresividad_emocional: 0.5,
+            },
+            persona_b: PerfilPersona {
+                edad: 25.0,
+                educacion: 3,
+                ubicacion: "Urban".to_string(),
+                campo_carrera: "tech".to_string(),
+                ambicion_carrera: 1.0,
+                apertura: 0.5,
+                extraversion: 0.5,
+                amabilidad: 0.5,
+                responsabilidad: 0.5,
+                cronotipo: 0.5,
+                espontaneidad: 0.5,
+                lenguaje_amor: "quality time".to_string(),
+                expresividad_emocional: 0.5,
+            },
+        };
+        let v = pareja.a_vector_caracteristicas();
+        assert_eq!(v[2], 1.0); // Urbana == Urban
+        assert_eq!(v[3], 0.0); // distancia de entorno = 0
+        assert_eq!(v[4], 1.0); // misma carrera insensible a mayúsculas
+        assert_eq!(v[5], 1.0); // mismo lenguaje del amor
+        assert_eq!(v[6], 0.0); // 1.5 acotado a 1.0 -> diff 0.0
     }
 }

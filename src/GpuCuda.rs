@@ -12,6 +12,9 @@ const CU_JIT_ERROR_LOG_BUFFER: u32 = 5;
 const CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES: u32 = 6;
 const VENTANA_BPTT: usize = 5;
 
+type GrafoDecodificado = (usize, usize, Vec<(usize, usize)>);
+type ResultadoDecodificacionHilo = (Vec<GrafoDecodificado>, Vec<String>);
+
 unsafe extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
@@ -588,6 +591,9 @@ impl MotorGpuCuda {
                 valores.as_mut_ptr(),
             );
             if rc_mod != 0 {
+                if let Some(ultimo) = log_buf.last_mut() {
+                    *ultimo = 0;
+                }
                 let log_msg = CStr::from_ptr(log_buf.as_ptr() as *const c_char)
                     .to_string_lossy()
                     .into_owned();
@@ -606,10 +612,22 @@ impl MotorGpuCuda {
                 Ok(f)
             };
 
-            let fn_prep_salidas = get_fn("prep_salidas")?;
-            let fn_forward = get_fn("rnn_forward_step")?;
-            let fn_bptt = get_fn("rnn_bptt_step")?;
-            let fn_metricas = get_fn("calcular_metricas_grafos")?;
+            let cargar_funciones = || -> Result<(*mut c_void, *mut c_void, *mut c_void, *mut c_void), String> {
+                let fn_prep_salidas = get_fn("prep_salidas")?;
+                let fn_forward = get_fn("rnn_forward_step")?;
+                let fn_bptt = get_fn("rnn_bptt_step")?;
+                let fn_metricas = get_fn("calcular_metricas_grafos")?;
+                Ok((fn_prep_salidas, fn_forward, fn_bptt, fn_metricas))
+            };
+
+            let (fn_prep_salidas, fn_forward, fn_bptt, fn_metricas) = match cargar_funciones() {
+                Ok(fns) => fns,
+                Err(e) => {
+                    let _ = (api.cu_module_unload)(modulo);
+                    let _ = (api.cu_ctx_destroy)(ctx);
+                    return Err(e);
+                }
+            };
 
             Ok(MotorGpuCuda {
                 api,
@@ -704,10 +722,7 @@ impl MotorGpuCuda {
         let hilos = num_hilos_cpu.max(1).min(total_tareas);
         let siguiente = AtomicUsize::new(0);
 
-        let decodificados_por_hilo: Vec<(
-            Vec<(usize, usize, Vec<(usize, usize)>)>,
-            Vec<String>,
-        )> = thread::scope(|scope| {
+        let decodificados_por_hilo: Vec<ResultadoDecodificacionHilo> = thread::scope(|scope| {
             let mut handles = Vec::with_capacity(hilos);
             for _ in 0..hilos {
                 let idx_ref = &siguiente;
@@ -736,8 +751,7 @@ impl MotorGpuCuda {
                 .collect()
         });
 
-        let mut grafos_validos: Vec<(usize, usize, Vec<(usize, usize)>)> =
-            Vec::with_capacity(total_tareas);
+        let mut grafos_validos: Vec<GrafoDecodificado> = Vec::with_capacity(total_tareas);
         let mut errores = Vec::new();
         for (mut ok, mut err) in decodificados_por_hilo {
             grafos_validos.append(&mut ok);
@@ -879,8 +893,8 @@ impl MotorGpuCuda {
             }
 
             let block_size = 256u32;
-            let grid_neuronas = ((total_neuronas as u32) + block_size - 1) / block_size;
-            let grid_grafos = ((num_grafos as u32) + block_size - 1) / block_size;
+            let grid_neuronas = (total_neuronas as u32).div_ceil(block_size);
+            let grid_grafos = (num_grafos as u32).div_ceil(block_size);
             let n_u32 = total_neuronas as u32;
             let ng_u32 = num_grafos as u32;
             let obj_f32 = objetivo_esperado as f32;
@@ -1127,7 +1141,7 @@ impl MotorGpuCuda {
                 ventanas_bptt += 1;
 
                 // Sincronizamos cada pocas ventanas para medir el reloj real con precisión
-                if ventanas_bptt % 4 == 0 {
+                if ventanas_bptt.is_multiple_of(4) {
                     unsafe {
                         check_cu((self.api.cu_ctx_synchronize)(), "sync ventana")?;
                     }
@@ -1255,17 +1269,13 @@ mod tests {
             TareaGrafo {
                 origen_archivo: "test".to_string(),
                 indice_en_archivo: 3,
-                codigo_g6: "D???".to_string(), // 5 vértices sin aristas (debe perder mucha info)
+                codigo_g6: "D??".to_string(), // 5 vértices sin aristas (debe perder mucha info)
             },
         ];
 
-        // Nota: D??? tiene 2 bytes de adyacencia: "D??"
-        let mut tareas_ok = tareas;
-        tareas_ok[2].codigo_g6 = "D??".to_string();
-
         let (resultados, errores) = motor
             .evaluar_lote_hibrido(
-                &tareas_ok,
+                &tareas,
                 4,
                 16,
                 Duration::from_millis(100),
